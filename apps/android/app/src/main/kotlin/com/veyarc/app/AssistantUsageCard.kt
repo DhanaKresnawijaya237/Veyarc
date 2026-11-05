@@ -75,10 +75,12 @@ internal fun AssistantUsageCard(rows: List<AssistantUsageSummary>) {
                 Text("AI usage", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Text("${usageNumber(rows.sumOf { it.replies })} replies", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Tokens", "Cost", "Replies").forEach { option ->
-                    Surface(onClick = { mode = option }, shape = RoundedCornerShape(18.dp), color = if (mode == option) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Text(option, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge, color = if (mode == option) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Row(Modifier.fillMaxWidth().padding(4.dp)) {
+                    listOf("Tokens", "Cost", "Replies").forEach { option ->
+                        Surface(onClick = { mode = option }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(20.dp), color = if (mode == option) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
+                            Text(option, Modifier.padding(horizontal = 6.dp, vertical = 10.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelMedium, color = if (mode == option) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }

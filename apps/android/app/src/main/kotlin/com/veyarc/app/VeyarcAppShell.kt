@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -44,7 +44,7 @@ enum class VeyarcDestination(
     val label: String,
     val icon: ImageVector,
 ) {
-    HOME("Home", Icons.Outlined.Home),
+    HOME("Stats", Icons.Outlined.BarChart),
     WORKFLOWS("Workflows", Icons.Outlined.Folder),
     EDITOR("Editor", Icons.Outlined.Edit),
     RUNS("Runs", Icons.Outlined.History),

@@ -94,15 +94,10 @@ fun HomeDashboardScreen(
 ) {
     var dashboard by pageState.dashboard
     var workflows by pageState.workflows
-    var quickPlayWorkflow by pageState.quickPlayWorkflow
+    var aiUsage by pageState.aiUsage
     var error by remember { mutableStateOf<String?>(null) }
 
     val pageActive = LocalMainPageActive.current
-    val context = LocalContext.current
-    var pickDirectly by remember(context) { mutableStateOf(ReplayFloatingController.playTarget(context) == com.veyarc.automation.android.EdgeLatchPlayTarget.PICK_DIRECTLY) }
-    var latchEnabled by remember(context) { mutableStateOf(ReplayFloatingController.isEnabled(context)) }
-    var needsLatch by rememberSaveable { mutableStateOf(false) }
-    var aiUsage by pageState.aiUsage
     LaunchedEffect(usageRepository, pageActive) {
         if (usageRepository == null || !pageActive) return@LaunchedEffect
         try {
@@ -110,37 +105,6 @@ fun HomeDashboardScreen(
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             error = "AI usage could not be loaded."
-        }
-    }
-    DisposableEffect(context, workflows, pageActive) {
-        val stopLatchObservation = if (pageActive) {
-            ReplayFloatingController.observeEnabled(context) {
-                latchEnabled = it
-                if (it) needsLatch = false
-            }
-        } else {
-            ({})
-        }
-        val preferences = context.getSharedPreferences("replay_controller", Context.MODE_PRIVATE)
-        fun refreshPlayTarget() {
-            ReplayWorkflowCatalog.load(context)
-            val mode = ReplayFloatingController.playTarget(context)
-            pickDirectly = mode == com.veyarc.automation.android.EdgeLatchPlayTarget.PICK_DIRECTLY
-            val target = ReplayWorkflowCatalog.selected(mode)
-            quickPlayWorkflow = target?.let { selected ->
-                workflows.firstOrNull { it.workflowId == selected.workflowId }?.copy(latestRevision = selected.revision)
-            }
-        }
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key in setOf("play_target", "workflow_catalog", "most_recently_played", "most_recently_favorited")) refreshPlayTarget()
-        }
-        if (pageActive) {
-            refreshPlayTarget()
-            preferences.registerOnSharedPreferenceChangeListener(listener)
-        }
-        onDispose {
-            stopLatchObservation()
-            preferences.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
     LaunchedEffect(repository, refreshGeneration, pageActive) {
@@ -175,19 +139,8 @@ fun HomeDashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Home", style = MaterialTheme.typography.headlineSmall)
+                Text("Stats", style = MaterialTheme.typography.headlineSmall)
                 if (dashboard != null) Text("${workflows.size} ${if (workflows.size == 1) "workflow" else "workflows"}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        item(key = "quick-start") {
-            HomeQuickStart(quickPlayWorkflow, {
-                if (ReplayFloatingController.isEnabled(context)) onRecord() else needsLatch = true
-            }, onPlayWorkflow, pickDirectly) { context.startActivity(android.content.Intent(context, WorkflowPlayPickerActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            androidx.compose.animation.AnimatedVisibility(needsLatch && !latchEnabled) {
-                Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Turn on the edge latch to pause or stop recording.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    if (onOpenLatchSettings != null) TextButton(onClick = onOpenLatchSettings) { Text("Edge latch settings") }
-                }
             }
         }
         if (aiUsage.isNotEmpty()) item(key = "ai-usage") { AssistantUsageCard(aiUsage) }
@@ -216,6 +169,7 @@ fun HomeDashboardScreen(
                 }
             }
             item(key = "metrics") { DashboardMetrics(loaded) }
+            item(key = "most-played") { WorkflowUsageCard(loaded.workflowUsage) }
             val names = workflows.associate { it.workflowId to it.name }
             val loadEarlier: suspend (Int) -> Int = { count ->
                 val expected = dashboard ?: throw CancellationException()
@@ -238,40 +192,6 @@ fun HomeDashboardScreen(
                             StatusDistribution(loaded)
                         }
                     }
-                }
-            }
-
-            val favorites = workflows.filter { it.isFavorite }
-            if (favorites.isNotEmpty()) {
-                item { SectionTitle("Favorite workflows") }
-                items(favorites, key = WorkflowSummary::workflowId) { workflow ->
-                    WorkflowQuickPlayCard(workflow, onPlayWorkflow)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeQuickStart(target: WorkflowSummary?, onRecord: () -> Unit, onPlay: (WorkflowSummary) -> Unit, pickDirectly: Boolean, onPick: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.surfaceContainerLow))).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("Quick start", style = MaterialTheme.typography.titleMedium)
-        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(onClick = onRecord, modifier = Modifier.weight(1f).fillMaxHeight(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.FiberManualRecord, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.error)
-                    Text("Record", style = MaterialTheme.typography.titleLarge)
-                    Text("Capture a workflow", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Surface(onClick = { if (pickDirectly) onPick() else target?.let(onPlay) }, enabled = pickDirectly || target != null, modifier = Modifier.weight(1f).fillMaxHeight(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(28.dp), tint = if (target == null && !pickDirectly) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
-                    Text("Play", style = MaterialTheme.typography.titleLarge, color = if (target == null && !pickDirectly) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
-                    Text(if (pickDirectly) "Choose a workflow" else target?.name ?: "No matching workflow", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -304,10 +224,10 @@ private fun MetricCard(
     value: String,
     modifier: Modifier,
 ) {
-    Surface(modifier = modifier, shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -518,38 +438,6 @@ private fun StatusDistribution(dashboard: RunDashboardSummary, modifier: Modifie
             }
         }
     }
-}
-
-@Composable
-private fun WorkflowQuickPlayCard(
-    workflow: WorkflowSummary,
-    onPlayWorkflow: (WorkflowSummary) -> Unit,
-) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(workflow.name, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Revision ${workflow.latestRevision}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Surface(onClick = { onPlayWorkflow(workflow) }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                androidx.compose.foundation.layout.Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play ${workflow.name}", tint = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(title: String) {
-    Text(title, style = MaterialTheme.typography.titleLarge)
 }
 
 private fun runDuration(run: StoredRunRecord): Long = ((run.finishedAtMs ?: run.startedAtMs) - run.startedAtMs).coerceAtLeast(0L)
