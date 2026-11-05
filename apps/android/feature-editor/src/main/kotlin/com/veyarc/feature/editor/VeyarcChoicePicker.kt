@@ -79,6 +79,7 @@ data class VeyarcChoice(
     val highlighted: Boolean = false,
     val groupTitle: String? = null,
     val icon: ImageVector? = null,
+    val iconTint: Color? = null,
 )
 
 /** A bounded, searchable picker that stays usable in portrait, landscape, and long lists. */
@@ -101,7 +102,7 @@ fun VeyarcChoicePicker(
     val detailStyle = MaterialTheme.typography.bodySmall
     val pickerWidth = remember(title, options, searchable, textMeasurer, density, titleStyle, optionStyle, detailStyle) {
         with(density) {
-            val titleWidth = textMeasurer.measure(title, titleStyle).size.width.toDp() + if (searchable) 160.dp else 96.dp
+            val titleWidth = textMeasurer.measure(title, titleStyle).size.width.toDp() + if (searchable) 224.dp else 128.dp
             val optionWidth = options.maxOfOrNull { option ->
                 maxOf(textMeasurer.measure(option.label, optionStyle).size.width, option.detail?.let { textMeasurer.measure(it, detailStyle).size.width } ?: 0).toDp() + if (option.icon != null) 112.dp else 64.dp
             } ?: 0.dp
@@ -189,69 +190,63 @@ fun VeyarcChoicePicker(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            BoxWithConstraints {
+                            BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                                 val availableWidth = maxWidth
                                 val searchWidth by animateDpAsState(
-                                    targetValue = if (searchExpanded) (availableWidth - 64.dp).coerceAtLeast(48.dp) else 48.dp,
+                                    targetValue = if (searchExpanded) (availableWidth - 48.dp).coerceAtLeast(48.dp) else 48.dp,
                                     animationSpec = tween(180),
                                     label = "Search width",
                                 )
                                 val titleAlpha by animateFloatAsState(if (searchExpanded) 0f else 1f, label = "Picker title")
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        title,
-                                        modifier = Modifier.weight(1f).graphicsLayer { alpha = titleAlpha },
-                                        style = MaterialTheme.typography.titleLarge,
-                                        maxLines = if (searchExpanded) 1 else Int.MAX_VALUE,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                    if (searchable) {
-                                        Surface(
-                                            modifier = Modifier.width(searchWidth).height(48.dp),
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (searchExpanded) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                IconButton(onClick = {
-                                                    searchExpanded = !searchExpanded
-                                                    if (!searchExpanded) {
-                                                        query = ""
-                                                        keyboardController?.hide()
-                                                    }
-                                                }) {
-                                                    Icon(Icons.Outlined.Search, contentDescription = "Search $title")
+                                Text(
+                                    title,
+                                    modifier = Modifier.fillMaxWidth().align(Alignment.Center).padding(horizontal = if (searchable) 96.dp else 48.dp).graphicsLayer { alpha = titleAlpha },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    maxLines = if (searchExpanded) 1 else Int.MAX_VALUE,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (searchable) {
+                                    Surface(
+                                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 48.dp).width(searchWidth).height(48.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (searchExpanded) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(onClick = {
+                                                searchExpanded = !searchExpanded
+                                                if (!searchExpanded) {
+                                                    query = ""
+                                                    keyboardController?.hide()
                                                 }
-                                                AnimatedVisibility(
-                                                    visible = searchExpanded,
-                                                    enter = fadeIn(tween(90, delayMillis = 90)),
-                                                    exit = fadeOut(tween(90)),
-                                                    modifier = Modifier.weight(1f),
-                                                ) {
-                                                    BasicTextField(
-                                                        value = query,
-                                                        onValueChange = { query = it },
-                                                        modifier = Modifier.fillMaxWidth().padding(end = 10.dp).focusRequester(searchFocusRequester)
-                                                            .semantics { contentDescription = "Search $title" },
-                                                        singleLine = true,
-                                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                                        decorationBox = { innerTextField ->
-                                                            Box {
-                                                                if (query.isEmpty()) Text("Search", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                                innerTextField()
-                                                            }
-                                                        },
-                                                    )
-                                                }
+                                            }) {
+                                                Icon(Icons.Outlined.Search, contentDescription = "Search $title")
+                                            }
+                                            AnimatedVisibility(
+                                                visible = searchExpanded,
+                                                enter = fadeIn(tween(90, delayMillis = 90)),
+                                                exit = fadeOut(tween(90)),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                BasicTextField(
+                                                    value = query,
+                                                    onValueChange = { query = it },
+                                                    modifier = Modifier.fillMaxWidth().padding(end = 10.dp).focusRequester(searchFocusRequester)
+                                                        .semantics { contentDescription = "Search $title" },
+                                                    singleLine = true,
+                                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                    decorationBox = { innerTextField ->
+                                                        Box {
+                                                            if (query.isEmpty()) Text("Search", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            innerTextField()
+                                                        }
+                                                    },
+                                                )
                                             }
                                         }
                                     }
-                                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Close $title") }
                                 }
+                                IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd)) { Icon(Icons.Outlined.Close, contentDescription = "Close $title") }
                             }
                             LazyColumn(
                                 modifier = Modifier.weight(1f, fill = false),
@@ -298,7 +293,7 @@ fun VeyarcChoicePicker(
                                                         Text(detail, modifier = Modifier.fillMaxWidth(), style = detailStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                                                     }
                                                 }
-                                                option.icon?.let { Icon(it, null, Modifier.align(Alignment.CenterStart).size(20.dp), tint = MaterialTheme.colorScheme.primary) }
+                                                option.icon?.let { Icon(it, null, Modifier.align(Alignment.CenterStart).size(20.dp), tint = option.iconTint ?: MaterialTheme.colorScheme.primary) }
                                             }
                                         }
                                     }
