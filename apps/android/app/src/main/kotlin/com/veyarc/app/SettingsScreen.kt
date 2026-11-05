@@ -15,10 +15,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -50,13 +46,11 @@ import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -345,10 +339,10 @@ fun SettingsScreen(
                 targetState = expandedSection,
                 modifier = modifier.fillMaxSize(),
                 transitionSpec = {
-                    val forward = targetState != null
+                    val direction = if (targetState != null) 1 else -1
                     (
-                        slideInHorizontally(tween(210)) { if (forward) it else -it / 4 } togetherWith
-                            slideOutHorizontally(tween(210)) { if (forward) -it / 4 else it }
+                        slideInHorizontally(tween(190)) { it * direction } togetherWith
+                            slideOutHorizontally(tween(190)) { -it * direction }
                         )
                         .using(SizeTransform(clip = true))
                 },

@@ -14,9 +14,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Palette
@@ -48,8 +48,8 @@ internal enum class SettingsSection(val id: String, val title: String, val icon:
 @Composable
 internal fun SettingsPageHeader(title: String, onBack: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to settings") }
-        Text(title, style = MaterialTheme.typography.headlineSmall)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.Outlined.Close, "Close settings section") }
     }
 }
 
