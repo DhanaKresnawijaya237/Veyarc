@@ -3,6 +3,7 @@ package com.veyarc.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -15,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -343,6 +345,21 @@ internal data class ManagerFolderItem(
     val managedFolder: FolderSummary? = null,
 )
 
+@Composable
+internal fun ManagerFilterChip(text: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.animateContentSize(tween(140)).height(40.dp),
+        shape = RoundedCornerShape(50),
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+            Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
 internal fun reconcileFolderOrder(savedOrder: List<String>, availableKeys: List<String>): List<String> = savedOrder.distinct().filter(availableKeys::contains) + availableKeys.filterNot(savedOrder::contains)
 
 private fun folderDropIndex(
@@ -513,10 +530,8 @@ private fun ManagerFolderChip(
     val currentManage by rememberUpdatedState(onManage)
     val identityColor = folder.colorArgb?.let(::Color)
     val containerColor = when {
-        identityColor != null && selected -> identityColor.copy(alpha = 0.34f)
-        identityColor != null -> identityColor.copy(alpha = 0.18f)
-        selected -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        selected -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> Color.Transparent
     }
     Surface(
         modifier = Modifier
@@ -571,12 +586,17 @@ private fun ManagerFolderChip(
                 }
             }
             .combinedClickable(onClick = onSelect),
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(12.dp),
         color = containerColor,
         tonalElevation = if (selected) 2.dp else 0.dp,
     ) {
-        Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-            Text(folder.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (identityColor != null) Spacer(Modifier.size(6.dp).background(identityColor, RoundedCornerShape(50)))
+                Text(folder.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.width(18.dp).height(2.dp).background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(50)))
         }
     }
 }

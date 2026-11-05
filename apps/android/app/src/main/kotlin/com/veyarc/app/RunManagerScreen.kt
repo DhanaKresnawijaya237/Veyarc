@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -88,8 +90,8 @@ internal data class ManagedRun(
 )
 
 internal enum class RunSortOption(val label: String) {
-    NEWEST("Newest"),
-    DURATION("Duration"),
+    NEWEST("Newest first"),
+    DURATION("Longest duration"),
     STATUS("Status"),
 }
 
@@ -316,7 +318,7 @@ internal fun RunManagerScreen(
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().testTag("run-manager-header"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             CompactManagerHeader(
-                title = "Runs Manager",
+                title = "Runs",
                 searchActive = searchActive,
                 query = query,
                 selectionMode = selectionMode,
@@ -338,39 +340,54 @@ internal fun RunManagerScreen(
                 onCreate = { creatingFolder = true },
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                FilterMenuButton(
-                    modifier = Modifier.weight(1f),
-                    text = "Sort: ${sort.label}",
-                    title = "Sort runs",
-                    options = RunSortOption.entries.map { VeyarcChoice(it.name, it.label) },
-                    selectedId = sort.name,
-                    expanded = sortMenuOpen,
-                    onOpen = { sortMenuOpen = true },
-                    onDismiss = { sortMenuOpen = false },
-                    onSelect = { choice ->
-                        sort = RunSortOption.entries.first { it.name == choice.id }
-                        sortMenuOpen = false
-                    },
-                )
-                OutlinedButton(
-                    onClick = { filtersOpen = true },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = if (hasActiveRunFilters(statusFilter, workflowFilter, dateFilter, revisionFilter)) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterMenuButton(
+                        text = sort.label, active = sort != RunSortOption.NEWEST, title = "Sort runs",
+                        options = RunSortOption.entries.map { VeyarcChoice(it.name, it.label) }, selectedId = sort.name,
+                        expanded = sortMenuOpen, onOpen = { sortMenuOpen = true }, onDismiss = { sortMenuOpen = false },
+                        onSelect = {
+                            sort = RunSortOption.entries.first { option -> option.name == it.id }
+                            sortMenuOpen = false
                         },
-                    ),
-                ) {
-                    Icon(Icons.Filled.FilterList, contentDescription = null)
-                    Text("Filter")
+                    )
+                    FilterMenuButton(
+                        text = statusFilter?.label() ?: "Any status", active = statusFilter != null, title = "Run status",
+                        options = listOf(VeyarcChoice("any", "Any status")) + StoredRunStatus.entries.map { VeyarcChoice(it.name, it.label()) }, selectedId = statusFilter?.name ?: "any",
+                        expanded = statusMenuOpen, onOpen = { statusMenuOpen = true }, onDismiss = { statusMenuOpen = false },
+                        onSelect = {
+                            statusFilter = StoredRunStatus.entries.firstOrNull { option -> option.name == it.id }
+                            statusMenuOpen = false
+                        },
+                    )
+                    FilterMenuButton(
+                        text = workflows.firstOrNull { it.workflowId == workflowFilter }?.name ?: "Any workflow", active = workflowFilter != null, title = "Workflow",
+                        options = listOf(VeyarcChoice("any", "Any workflow")) + workflows.map { VeyarcChoice(it.workflowId, it.name) }, selectedId = workflowFilter ?: "any",
+                        expanded = workflowMenuOpen, onOpen = { workflowMenuOpen = true }, onDismiss = { workflowMenuOpen = false },
+                        onSelect = {
+                            workflowFilter = it.id.takeUnless { id -> id == "any" }
+                            workflowMenuOpen = false
+                        },
+                    )
+                    FilterMenuButton(
+                        text = dateFilter.label, active = dateFilter != RunDateFilter.ANY, title = "Run date",
+                        options = RunDateFilter.entries.map { VeyarcChoice(it.name, it.label) }, selectedId = dateFilter.name,
+                        expanded = dateMenuOpen, onOpen = { dateMenuOpen = true }, onDismiss = { dateMenuOpen = false },
+                        onSelect = {
+                            dateFilter = RunDateFilter.entries.first { option -> option.name == it.id }
+                            dateMenuOpen = false
+                        },
+                    )
+                    ManagerFilterChip(if (revisionFilter.isEmpty()) "Any revision" else "Revision $revisionFilter", revisionFilter.isNotEmpty(), { filtersOpen = true })
+                    if (sort != RunSortOption.NEWEST || hasActiveRunFilters(statusFilter, workflowFilter, dateFilter, revisionFilter)) {
+                        TextButton(onClick = {
+                            sort = RunSortOption.NEWEST
+                            statusFilter = null
+                            workflowFilter = null
+                            dateFilter = RunDateFilter.ANY
+                            revisionFilter = ""
+                        }) { Text("Reset filters") }
+                    }
                 }
                 AnimatedVisibility(
                     visible = searchActive,
@@ -446,69 +463,19 @@ internal fun RunManagerScreen(
     }
 
     if (filtersOpen) {
-        AssistantPanel("Filter runs", onDismiss = { filtersOpen = false }, headerActions = {
-            TextButton(onClick = {
-                statusFilter = null
-                workflowFilter = null
-                dateFilter = RunDateFilter.ANY
-                revisionFilter = ""
-            }) { Text("Reset") }
+        AssistantPanel("Run revision", onDismiss = { filtersOpen = false }, headerActions = {
+            TextButton(onClick = { revisionFilter = "" }) { Text("Reset") }
         }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FilterMenuButton(
-                    text = "Status: ${statusFilter?.label() ?: "Any"}",
-                    title = "Run status",
-                    options = listOf(VeyarcChoice("any", "Any status")) + StoredRunStatus.entries.map { VeyarcChoice(it.name, it.label()) },
-                    selectedId = statusFilter?.name ?: "any",
-                    expanded = statusMenuOpen,
-                    onOpen = { statusMenuOpen = true },
-                    onDismiss = { statusMenuOpen = false },
-                    onSelect = { choice ->
-                        statusFilter = StoredRunStatus.entries.firstOrNull { it.name == choice.id }
-                        statusMenuOpen = false
-                    },
-                )
-                FilterMenuButton(
-                    text = "Workflow: ${workflows.firstOrNull { it.workflowId == workflowFilter }?.name ?: "Any"}",
-                    title = "Workflow",
-                    options = listOf(VeyarcChoice("any", "Any workflow")) + workflows.map { VeyarcChoice(it.workflowId, it.name) },
-                    selectedId = workflowFilter ?: "any",
-                    expanded = workflowMenuOpen,
-                    onOpen = { workflowMenuOpen = true },
-                    onDismiss = { workflowMenuOpen = false },
-                    onSelect = { choice ->
-                        workflowFilter = choice.id.takeUnless { it == "any" }
-                        workflowMenuOpen = false
-                    },
-                )
-                FilterMenuButton(
-                    text = "Date: ${dateFilter.label}",
-                    title = "Run date",
-                    options = RunDateFilter.entries.map { VeyarcChoice(it.name, it.label) },
-                    selectedId = dateFilter.name,
-                    expanded = dateMenuOpen,
-                    onOpen = { dateMenuOpen = true },
-                    onDismiss = { dateMenuOpen = false },
-                    onSelect = { choice ->
-                        dateFilter = RunDateFilter.entries.first { it.name == choice.id }
-                        dateMenuOpen = false
-                    },
-                )
-                OutlinedTextField(
-                    value = revisionFilter,
-                    onValueChange = { revisionFilter = it.filter(Char::isDigit) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Revision") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-            }
+            OutlinedTextField(
+                value = revisionFilter,
+                onValueChange = { revisionFilter = it.filter(Char::isDigit) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Revision") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
         }
     }
-
     if (creatingFolder) {
         RunFolderNameDialog(
             title = "New run folder",
@@ -652,6 +619,7 @@ internal fun RunManagerScreen(
 private fun FilterMenuButton(
     modifier: Modifier = Modifier,
     text: String,
+    active: Boolean,
     title: String,
     options: List<VeyarcChoice>,
     selectedId: String?,
@@ -661,13 +629,7 @@ private fun FilterMenuButton(
     onSelect: (VeyarcChoice) -> Unit,
 ) {
     Column(modifier = modifier) {
-        OutlinedButton(
-            onClick = onOpen,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-        ) {
-            Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        ManagerFilterChip(text, active, onOpen)
         if (expanded) VeyarcChoicePicker(title, options, selectedId, onDismiss, onSelect)
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -281,7 +283,7 @@ internal fun WorkflowManagerScreen(
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().testTag("workflow-manager-header"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             CompactManagerHeader(
-                title = "Workflow Manager",
+                title = "Workflows",
                 searchActive = searchActive,
                 query = query,
                 selectionMode = selectionMode,
@@ -303,54 +305,34 @@ internal fun WorkflowManagerScreen(
                 onCreate = { creatingFolder = true },
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { sortMenuOpen = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    ) { Text("Sort: ${sort.shortLabel}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    if (sortMenuOpen) {
-                        VeyarcChoicePicker(
-                            title = "Sort workflows",
-                            options = WorkflowSortOption.entries.map { VeyarcChoice(it.name, it.label) },
-                            selectedId = sort.name,
-                            onDismiss = { sortMenuOpen = false },
-                            onSelect = { choice ->
-                                sort = WorkflowSortOption.entries.first { it.name == choice.id }
-                                sortMenuOpen = false
-                            },
-                        )
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ManagerFilterChip(sort.label, sort != WorkflowSortOption.UPDATED, { sortMenuOpen = true })
+                    ManagerFilterChip(orientation.label, orientation != WorkflowOrientationFilter.ANY, { orientationMenuOpen = true })
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { orientationMenuOpen = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            "Screen: ${orientation.shortLabel}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (orientationMenuOpen) {
-                        VeyarcChoicePicker(
-                            title = "Screen orientation",
-                            options = WorkflowOrientationFilter.entries.map { VeyarcChoice(it.name, it.label) },
-                            selectedId = orientation.name,
-                            onDismiss = { orientationMenuOpen = false },
-                            onSelect = { choice ->
-                                orientation = WorkflowOrientationFilter.entries.first { it.name == choice.id }
-                                orientationMenuOpen = false
-                            },
-                        )
-                    }
+                if (sortMenuOpen) {
+                    VeyarcChoicePicker(
+                        title = "Sort workflows",
+                        options = WorkflowSortOption.entries.map { VeyarcChoice(it.name, it.label) },
+                        selectedId = sort.name,
+                        onDismiss = { sortMenuOpen = false },
+                        onSelect = { choice ->
+                            sort = WorkflowSortOption.entries.first { it.name == choice.id }
+                            sortMenuOpen = false
+                        },
+                    )
+                }
+                if (orientationMenuOpen) {
+                    VeyarcChoicePicker(
+                        title = "Screen orientation",
+                        options = WorkflowOrientationFilter.entries.map { VeyarcChoice(it.name, it.label) },
+                        selectedId = orientation.name,
+                        onDismiss = { orientationMenuOpen = false },
+                        onSelect = { choice ->
+                            orientation = WorkflowOrientationFilter.entries.first { it.name == choice.id }
+                            orientationMenuOpen = false
+                        },
+                    )
                 }
                 AnimatedVisibility(
                     visible = searchActive,
@@ -779,17 +761,6 @@ internal fun filterAndSortWorkflows(
     .toList()
 
 private fun DisplayOrientation.displayName(): String = name.lowercase().replaceFirstChar(Char::uppercase)
-
-private val WorkflowOrientationFilter.shortLabel: String
-    get() = if (this == WorkflowOrientationFilter.ANY) "Any" else label
-
-private val WorkflowSortOption.shortLabel: String
-    get() = when (this) {
-        WorkflowSortOption.UPDATED -> "Updated"
-        WorkflowSortOption.NAME -> "Name"
-        WorkflowSortOption.RECENTLY_RUN -> "Recent run"
-        WorkflowSortOption.MOST_RUN -> "Most run"
-    }
 
 private fun formatTimestamp(timestampMs: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestampMs))
 
