@@ -21,6 +21,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -46,7 +47,6 @@ import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalRippleConfiguration
@@ -333,6 +333,12 @@ fun SettingsScreen(
         refreshStorage()
     }
 
+    val latchControls: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { ReplayFloatingController.resetPosition(context) }) { Icon(Icons.Outlined.RestartAlt, "Reset latch position") }
+            SettingsEnableSwitch("Enable edge latch", checked = latchEnabled, modifier = Modifier.testTag("latch-enable"), onCheckedChange = { enabled -> ReplayFloatingController.setEnabled(context, enabled) })
+        }
+    }
     AssistantConnectionSettings(assistantKeys, assistant) { aiControls, aiConnections ->
         CompositionLocalProvider(LocalRippleConfiguration provides null) {
             AnimatedContent(
@@ -355,12 +361,7 @@ fun SettingsScreen(
                         SettingsRoot(
                             onOpen = ::openSection,
                             aiControls = aiControls,
-                            latchControls = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { ReplayFloatingController.resetPosition(context) }) { Icon(Icons.Outlined.RestartAlt, "Reset latch position") }
-                                    SettingsEnableSwitch("Enable edge latch", checked = latchEnabled, modifier = Modifier.testTag("latch-enable"), onCheckedChange = { enabled -> ReplayFloatingController.setEnabled(context, enabled) })
-                                }
-                            },
+                            latchControls = latchControls,
                             ready = accessibilityEnabled && accessibilityConnected && shizuku.binderAvailable && shizuku.permissionGranted && notificationsEnabled,
                             theme = themePreference.name.lowercase().replaceFirstChar(Char::uppercase),
                             dataSummary = "${workflows.size} workflows · $runCount runs",
@@ -368,7 +369,14 @@ fun SettingsScreen(
                         )
                     } else {
                         Column(Modifier.fillMaxSize()) {
-                            SettingsPageHeader(SettingsSection.entries.first { it.id == section }.title) { expandedSection = null }
+                            SettingsPageHeader(
+                                SettingsSection.entries.first { it.id == section }.title,
+                                controls = when (section) {
+                                    "assistant" -> aiControls
+                                    "latch" -> latchControls
+                                    else -> null
+                                },
+                            ) { expandedSection = null }
                             LazyColumn(
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 state = rememberLazyListState(),
@@ -376,7 +384,7 @@ fun SettingsScreen(
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp),
                             ) {
                                 item {
-                                    SettingsSectionBody(section == "assistant") { aiConnections() }
+                                    if (section == "assistant") Box(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 14.dp)) { aiConnections() }
                                 }
                                 item {
                                     SettingsSectionBody(section == "connections") {
@@ -387,7 +395,10 @@ fun SettingsScreen(
                                             onClick = { AccessibilityGestureDispatcher.openAccessibilitySettings(context) },
                                         )
                                         StatusRow("Service", if (accessibilityConnected) "Ready" else "Not connected", accessibilityConnected)
-                                        HorizontalDivider()
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "connections") {
                                         StatusRow(
                                             "Shizuku",
                                             if (shizuku.binderAvailable) "Running" else "Not running",
@@ -407,7 +418,10 @@ fun SettingsScreen(
                                         if (shizuku.binderAvailable && !shizuku.permissionGranted) {
                                             Button(onClick = shizukuProbe::requestPermission) { Text("Request permission") }
                                         }
-                                        HorizontalDivider()
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "connections") {
                                         StatusRow(
                                             "Notifications",
                                             if (notificationsEnabled) "Ready" else "Permission required",
@@ -440,6 +454,10 @@ fun SettingsScreen(
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "appearance") {
                                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Text("Particles", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                                             SettingsEnableSwitch("Particles", checked = particlesEnabled, modifier = Modifier.testTag("particles-enable"), onCheckedChange = onParticlesEnabledChange)
@@ -705,7 +723,7 @@ private fun LocalDataTransferRow(
 @Composable
 private fun SettingsSectionBody(visible: Boolean, content: @Composable ColumnScope.() -> Unit) {
     if (!visible) return
-    Surface(Modifier.widthIn(max = 760.dp).fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    Surface(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 14.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }

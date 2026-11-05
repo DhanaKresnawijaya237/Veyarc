@@ -46,7 +46,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -83,7 +82,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.veyarc.data.storage.AssistantConnection
 import com.veyarc.data.storage.AssistantConnections
 import com.veyarc.data.storage.AssistantKeyStore
-import com.veyarc.feature.assistant.AssistantPanel
 import com.veyarc.feature.assistant.DeepSeekEffort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -170,14 +168,14 @@ internal fun AssistantConnectionSettings(
             })
         }
     }, {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             assistant?.connectionTestStatus?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
             }
             profiles.connections.forEach { profile ->
                 val expanded = profile.id in expandedProviders
-                Surface(Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("connection-group-${profile.id}"), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Surface(Modifier.fillMaxWidth().testTag("connection-group-${profile.id}"), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             Modifier.fillMaxWidth().semantics {
@@ -250,10 +248,11 @@ internal fun AssistantConnectionSettings(
                 }
             }
             if (assistant != null) {
-                HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                OutlinedButton(onClick = { adding = true }, enabled = !busy && assistant.connectionsReady, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("assistant-add-connection")) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
-                    Text("Add connection", Modifier.padding(start = 8.dp))
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    TextButton(onClick = { adding = true }, enabled = !busy && assistant.connectionsReady, modifier = Modifier.fillMaxWidth().height(64.dp).testTag("assistant-add-connection")) {
+                        Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
+                        Text("Add connection", Modifier.padding(start = 8.dp))
+                    }
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

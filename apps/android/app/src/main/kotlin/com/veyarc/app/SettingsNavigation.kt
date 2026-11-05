@@ -46,9 +46,10 @@ internal enum class SettingsSection(val id: String, val title: String, val icon:
 }
 
 @Composable
-internal fun SettingsPageHeader(title: String, onBack: (() -> Unit)? = null) {
+internal fun SettingsPageHeader(title: String, controls: (@Composable () -> Unit)? = null, onBack: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        controls?.invoke()
         if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.Outlined.Close, "Close settings section") }
     }
 }
