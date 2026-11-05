@@ -376,27 +376,39 @@ internal fun RunManagerScreen(
         }
     }
     Column(Modifier.fillMaxSize()) {
-        if (pinHeader) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp)) { header() }
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().testTag("run-manager-list"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinHeader) 14.dp else 20.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (!pinHeader) item(key = "manager-header") { header() }
-            item(key = "load-progress") {
-                Box(Modifier.fillMaxWidth().height(4.dp)) {
-                    if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-            message?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
-            if (pageState.loaded.value && !isBusy && visible.isEmpty()) item { Card { Text("No runs match these filters.", modifier = Modifier.padding(18.dp)) } }
+        if (pinHeader) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp)) { header() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("run-manager-list"),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinHeader) 6.dp else 20.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!pinHeader) item(key = "manager-header") { header() }
 
-            if (selectedView == RUNS_BY_WORKFLOW_VIEW) {
-                visible.groupBy { it.record.workflowId }.entries.forEachIndexed { index, (workflowId, workflowRuns) ->
-                    item(key = "workflow-heading-$workflowId") {
-                        Text(workflowRuns.first().workflowName, Modifier.padding(top = if (index == 0) 0.dp else 16.dp), style = MaterialTheme.typography.titleMedium)
+                message?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
+                if (pageState.loaded.value && !isBusy && visible.isEmpty()) item { Card { Text("No runs match these filters.", modifier = Modifier.padding(18.dp)) } }
+
+                if (selectedView == RUNS_BY_WORKFLOW_VIEW) {
+                    visible.groupBy { it.record.workflowId }.entries.forEachIndexed { index, (workflowId, workflowRuns) ->
+                        item(key = "workflow-heading-$workflowId") {
+                            Text(workflowRuns.first().workflowName, Modifier.padding(top = if (index == 0) 0.dp else 16.dp), style = MaterialTheme.typography.titleMedium)
+                        }
+                        items(workflowRuns, key = { it.record.runId }) { managed ->
+                            RunCard(
+                                run = managed,
+                                selectionMode = selectionMode,
+                                selected = managed.record.runId in selectedIds,
+                                isBusy = isBusy,
+                                onOpen = { selectedRunId = managed.record.runId },
+                                onDelete = { pendingRunDelete = listOf(managed.record) },
+                                onSelectedChange = { checked ->
+                                    selectedIds = if (checked) (selectedIds + managed.record.runId).distinct() else selectedIds - managed.record.runId
+                                },
+                            )
+                        }
                     }
-                    items(workflowRuns, key = { it.record.runId }) { managed ->
+                } else {
+                    items(visible, key = { it.record.runId }) { managed ->
                         RunCard(
                             run = managed,
                             selectionMode = selectionMode,
@@ -410,21 +422,8 @@ internal fun RunManagerScreen(
                         )
                     }
                 }
-            } else {
-                items(visible, key = { it.record.runId }) { managed ->
-                    RunCard(
-                        run = managed,
-                        selectionMode = selectionMode,
-                        selected = managed.record.runId in selectedIds,
-                        isBusy = isBusy,
-                        onOpen = { selectedRunId = managed.record.runId },
-                        onDelete = { pendingRunDelete = listOf(managed.record) },
-                        onSelectedChange = { checked ->
-                            selectedIds = if (checked) (selectedIds + managed.record.runId).distinct() else selectedIds - managed.record.runId
-                        },
-                    )
-                }
             }
+            if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
         }
     }
 

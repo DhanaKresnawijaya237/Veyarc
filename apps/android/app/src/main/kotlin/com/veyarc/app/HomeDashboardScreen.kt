@@ -225,7 +225,7 @@ internal fun RunOutcomeChart(
     var pageError by remember { mutableStateOf(false) }
     StatsSection("Recent run duration", modifier) {
         BoxWithConstraints {
-            val pageSize = (maxWidth / 42.dp).toInt().coerceIn(1, 20)
+            val pageSize = 9
             val shownStart = (pageStart / pageSize).coerceAtMost((runs.size - 1).coerceAtLeast(0) / pageSize) * pageSize
             val plottedRuns = remember(runs, shownStart, pageSize) { runs.subList(shownStart, minOf(shownStart + pageSize, runs.size)).reversed() }
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

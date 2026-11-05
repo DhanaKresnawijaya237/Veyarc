@@ -328,57 +328,56 @@ internal fun WorkflowManagerScreen(
         }
     }
     Column(Modifier.fillMaxSize()) {
-        if (pinHeader) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp)) { header() }
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().testTag("workflow-manager-list"),
-            state = listState,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinHeader) 14.dp else 20.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (!pinHeader) item(key = "manager-header") { header() }
-            item(key = "load-progress") {
-                Box(Modifier.fillMaxWidth().height(4.dp)) {
-                    if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (pinHeader) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp)) { header() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("workflow-manager-list"),
+                state = listState,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinHeader) 6.dp else 20.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!pinHeader) item(key = "manager-header") { header() }
+
+                error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
+
+                if (pageState.loaded.value && !isBusy && visible.isEmpty()) {
+                    item { EmptyWorkflowManagerCard(if (workflows.isEmpty()) "No workflows yet." else "No workflows match these filters.") }
+                }
+
+                items(visible, key = { it.summary.workflowId }) { workflow ->
+                    WorkflowManagerCard(
+                        workflow = workflow,
+                        selectionMode = selectionMode,
+                        selected = workflow.summary.workflowId in selectedIds,
+                        enabled = !isBusy,
+                        onSelectedChange = { selected ->
+                            selectedIds = if (selected) {
+                                (selectedIds + workflow.summary.workflowId).distinct()
+                            } else {
+                                selectedIds - workflow.summary.workflowId
+                            }
+                        },
+                        onFavorite = { toggleFavorite(workflow) },
+                        onEdit = { onEditWorkflow(workflow.summary) },
+                        onPlay = { onPlayWorkflow(workflow.summary) },
+                        onRevisions = {
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        repository.listRevisions(workflow.summary.workflowId)
+                                    }
+                                }.onSuccess { revisions ->
+                                    revisionDialog = workflow.summary to revisions
+                                }.onFailure {
+                                    error = "Revision history could not be loaded."
+                                }
+                            }
+                        },
+                        onDelete = { pendingWorkflowDelete = listOf(workflow) },
+                    )
                 }
             }
-            error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
-
-            if (pageState.loaded.value && !isBusy && visible.isEmpty()) {
-                item { EmptyWorkflowManagerCard(if (workflows.isEmpty()) "No workflows yet." else "No workflows match these filters.") }
-            }
-
-            items(visible, key = { it.summary.workflowId }) { workflow ->
-                WorkflowManagerCard(
-                    workflow = workflow,
-                    selectionMode = selectionMode,
-                    selected = workflow.summary.workflowId in selectedIds,
-                    enabled = !isBusy,
-                    onSelectedChange = { selected ->
-                        selectedIds = if (selected) {
-                            (selectedIds + workflow.summary.workflowId).distinct()
-                        } else {
-                            selectedIds - workflow.summary.workflowId
-                        }
-                    },
-                    onFavorite = { toggleFavorite(workflow) },
-                    onEdit = { onEditWorkflow(workflow.summary) },
-                    onPlay = { onPlayWorkflow(workflow.summary) },
-                    onRevisions = {
-                        scope.launch {
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    repository.listRevisions(workflow.summary.workflowId)
-                                }
-                            }.onSuccess { revisions ->
-                                revisionDialog = workflow.summary to revisions
-                            }.onFailure {
-                                error = "Revision history could not be loaded."
-                            }
-                        }
-                    },
-                    onDelete = { pendingWorkflowDelete = listOf(workflow) },
-                )
-            }
+            if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
         }
     }
 

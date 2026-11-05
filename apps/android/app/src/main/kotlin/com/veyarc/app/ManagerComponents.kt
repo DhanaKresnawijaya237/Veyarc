@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,6 +81,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -389,7 +391,6 @@ internal fun ReorderableFolderRow(
 ) {
     val listState = rememberLazyListState()
     val widths = remember { mutableStateMapOf<String, Int>() }
-    val positions = remember { mutableStateMapOf<String, Float>() }
     var draggedKey by remember { mutableStateOf<String?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var pointerWindowX by remember { mutableFloatStateOf(0f) }
@@ -446,13 +447,34 @@ internal fun ReorderableFolderRow(
     val selectedFolder = folders.firstOrNull { it.key == selectedKey }
     val selectedColor = selectedFolder?.colorArgb?.let(::Color) ?: MaterialTheme.colorScheme.primary
     val indicatorColor by animateColorAsState(selectedColor, tween(160), label = "folder color")
-    val indicatorLeft by animateFloatAsState((positions[selectedKey] ?: rowLeftInWindow) - rowLeftInWindow, tween(160), label = "folder position")
-    val indicatorWidth by animateFloatAsState((widths[selectedKey] ?: 0).toFloat(), tween(160), label = "folder width")
+    val selectedIndex = folders.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
+    val selectionPosition = remember { Animatable(selectedIndex.toFloat()) }
+    var lastSelectedKey by remember { mutableStateOf(selectedKey) }
+    LaunchedEffect(selectedKey, folders.map { it.key }) {
+        if (lastSelectedKey != selectedKey) {
+            lastSelectedKey = selectedKey
+            selectionPosition.animateTo(selectedIndex.toFloat(), tween(160))
+        } else {
+            selectionPosition.snapTo(selectedIndex.toFloat())
+        }
+    }
     Box(Modifier.fillMaxWidth().height(40.dp).clipToBounds()) {
         Canvas(Modifier.matchParentSize()) {
-            if (indicatorWidth > 0) {
-                drawRoundRect(indicatorColor.copy(alpha = 0.12f), androidx.compose.ui.geometry.Offset(indicatorLeft, 0f), androidx.compose.ui.geometry.Size(indicatorWidth, size.height), androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
-                drawRoundRect(indicatorColor, androidx.compose.ui.geometry.Offset(indicatorLeft + (indicatorWidth - 18.dp.toPx()) / 2, size.height - 5.dp.toPx()), androidx.compose.ui.geometry.Size(18.dp.toPx(), 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+            if (folders.isEmpty()) return@Canvas
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val position = (if (draggedKey == selectedKey) selectedIndex.toFloat() else selectionPosition.value).coerceIn(0f, folders.lastIndex.toFloat())
+            fun bounds(index: Int): androidx.compose.ui.geometry.Rect {
+                val key = folders[index].key
+                val item = visible.firstOrNull { it.key == key }
+                val width = (item?.size ?: widths[key] ?: 0).toFloat()
+                val left = (item?.offset?.toFloat() ?: if (index < listState.firstVisibleItemIndex) -width else size.width) + if (key == draggedKey) dragOffsetX else 0f
+                return androidx.compose.ui.geometry.Rect(left, 0f, left + width, size.height)
+            }
+            val first = position.toInt()
+            val rect = androidx.compose.ui.geometry.lerp(bounds(first), bounds((first + 1).coerceAtMost(folders.lastIndex)), position - first)
+            if (rect.width > 0) {
+                drawRoundRect(indicatorColor.copy(alpha = 0.12f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+                drawRoundRect(indicatorColor, androidx.compose.ui.geometry.Offset(rect.center.x - 9.dp.toPx(), size.height - 5.dp.toPx()), androidx.compose.ui.geometry.Size(18.dp.toPx(), 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
             }
         }
         LazyRow(
@@ -480,10 +502,7 @@ internal fun ReorderableFolderRow(
                         else -> 0f
                     },
                     dragging = folder.key == draggedKey,
-                    onMeasured = { left, width ->
-                        positions[folder.key] = left
-                        widths[folder.key] = width
-                    },
+                    onMeasured = { widths[folder.key] = it },
                     onSelect = {
                         onSelect(folder.key)
                         centerRequestKey = folder.key
@@ -527,7 +546,7 @@ private fun ManagerFolderChip(
     selected: Boolean,
     translationX: Float,
     dragging: Boolean,
-    onMeasured: (Float, Int) -> Unit,
+    onMeasured: (Int) -> Unit,
     onSelect: () -> Unit,
     onManage: (() -> Unit)?,
     onDragStart: (Float) -> Unit,
@@ -541,6 +560,7 @@ private fun ManagerFolderChip(
     val currentDragFinished by rememberUpdatedState(onDragFinished)
     val currentManage by rememberUpdatedState(onManage)
     val identityColor = folder.colorArgb?.let(::Color)
+    val textColor = MaterialTheme.colorScheme.primary
     val containerColor = when {
         dragging -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> Color.Transparent
@@ -550,7 +570,7 @@ private fun ManagerFolderChip(
             .height(40.dp)
             .onGloballyPositioned {
                 leftInWindow = it.positionInWindow().x
-                onMeasured(leftInWindow, it.size.width)
+                onMeasured(it.size.width)
             }
             .zIndex(if (dragging) 2f else 0f)
             .graphicsLayer {
@@ -602,7 +622,16 @@ private fun ManagerFolderChip(
         color = containerColor,
         tonalElevation = if (selected) 2.dp else 0.dp,
     ) {
-        Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.padding(horizontal = 14.dp).drawWithContent {
+                drawContent()
+                if (dragging && selected) {
+                    drawRoundRect(identityColor ?: textColor, Offset((size.width - 18.dp.toPx()) / 2, size.height - 5.dp.toPx()), androidx.compose.ui.geometry.Size(18.dp.toPx(), 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+                }
+            },
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (identityColor != null) Spacer(Modifier.size(6.dp).background(identityColor, RoundedCornerShape(50)))
                 Text(folder.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = if (selected) (identityColor ?: MaterialTheme.colorScheme.primary) else MaterialTheme.colorScheme.onSurfaceVariant)
