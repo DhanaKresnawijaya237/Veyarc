@@ -102,7 +102,7 @@ fun VeyarcChoicePicker(
     val detailStyle = MaterialTheme.typography.bodySmall
     val pickerWidth = remember(title, options, searchable, textMeasurer, density, titleStyle, optionStyle, detailStyle) {
         with(density) {
-            val titleWidth = textMeasurer.measure(title, titleStyle).size.width.toDp() + if (searchable) 224.dp else 128.dp
+            val titleWidth = textMeasurer.measure(title, titleStyle).size.width.toDp() + if (searchable) 128.dp else 80.dp
             val optionWidth = options.maxOfOrNull { option ->
                 maxOf(textMeasurer.measure(option.label, optionStyle).size.width, option.detail?.let { textMeasurer.measure(it, detailStyle).size.width } ?: 0).toDp() + if (option.icon != null) 112.dp else 64.dp
             } ?: 0.dp
@@ -200,14 +200,14 @@ fun VeyarcChoicePicker(
                                 val titleAlpha by animateFloatAsState(if (searchExpanded) 0f else 1f, label = "Picker title")
                                 Text(
                                     title,
-                                    modifier = Modifier.fillMaxWidth().align(Alignment.Center).padding(horizontal = if (searchable) 96.dp else 48.dp).graphicsLayer { alpha = titleAlpha },
+                                    modifier = Modifier.fillMaxWidth().align(Alignment.TopStart).padding(top = 10.dp, bottom = 10.dp, end = if (searchable) 96.dp else 48.dp).graphicsLayer { alpha = titleAlpha },
                                     style = MaterialTheme.typography.titleLarge,
                                     maxLines = if (searchExpanded) 1 else Int.MAX_VALUE,
-                                    textAlign = TextAlign.Center,
+                                    textAlign = TextAlign.Start,
                                 )
                                 if (searchable) {
                                     Surface(
-                                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 48.dp).width(searchWidth).height(48.dp),
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(end = 48.dp).width(searchWidth).height(48.dp),
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (searchExpanded) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
                                     ) {
@@ -246,7 +246,7 @@ fun VeyarcChoicePicker(
                                         }
                                     }
                                 }
-                                IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd)) { Icon(Icons.Outlined.Close, contentDescription = "Close $title") }
+                                IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopEnd)) { Icon(Icons.Outlined.Close, contentDescription = "Close $title") }
                             }
                             LazyColumn(
                                 modifier = Modifier.weight(1f, fill = false),

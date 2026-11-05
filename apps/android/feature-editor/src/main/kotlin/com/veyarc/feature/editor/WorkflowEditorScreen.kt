@@ -102,6 +102,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -2781,19 +2783,18 @@ private fun WorkflowStep.blockCategory(): BlockCategory = when (this) {
     else -> BlockCategory.ACTION
 }
 
+// Keep the original block palette independent of navigation and selection accents.
+private val DarkBlockColors = darkColorScheme(primary = Color(0xFFD5B9FF), secondary = Color(0xFFC1C8FF), error = Color(0xFFFFB4AB))
+private val LightBlockColors = lightColorScheme(primary = Color(0xFF713AA7), secondary = Color(0xFF535C91), error = Color(0xFFBA1A1A))
+
 @Composable
 private fun BlockCategory.accent(): Color {
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val colors = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) DarkBlockColors else LightBlockColors
     return when (this) {
-        BlockCategory.ACTION -> if (dark) Color(0xFFE3CDFF) else Color(0xFF895CB0)
-        BlockCategory.TIMING -> if (dark) Color(0xFFBA8AE9) else Color(0xFF7441A4)
-        BlockCategory.CONDITION -> if (dark) Color(0xFF9681CE) else Color(0xFF66508F)
-        BlockCategory.BRANCH -> if (dark) Color(0xFFC276D5) else Color(0xFF8D3B9D)
-        BlockCategory.LOOP -> if (dark) Color(0xFF9160C2) else Color(0xFF5E2B88)
-        BlockCategory.JUMP -> if (dark) Color(0xFFB394C4) else Color(0xFF775287)
-        BlockCategory.APP -> if (dark) Color(0xFFD9B0D0) else Color(0xFF915578)
-        BlockCategory.VARIABLE -> if (dark) Color(0xFFAA8DBC) else Color(0xFF69477B)
-        BlockCategory.STOP -> MaterialTheme.colorScheme.error
+        BlockCategory.ACTION, BlockCategory.BRANCH, BlockCategory.JUMP -> colors.primary
+        BlockCategory.TIMING, BlockCategory.LOOP -> colors.tertiary
+        BlockCategory.CONDITION, BlockCategory.APP, BlockCategory.VARIABLE -> colors.secondary
+        BlockCategory.STOP -> colors.error
     }
 }
 
@@ -2801,7 +2802,7 @@ private fun BlockCategory.accent(): Color {
 private fun blockRangeColor(): Color = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFFF078A9) else Color(0xFFB6205F)
 
 @Composable
-private fun BlockCategory.containerColor(selected: Boolean): Color = accent().copy(alpha = if (selected) 0.38f else 0.22f)
+private fun BlockCategory.containerColor(selected: Boolean): Color = accent().copy(alpha = if (selected) 0.28f else 0.14f)
 
 private fun BlockCategory.shape(): Shape = when (this) {
     BlockCategory.CONDITION, BlockCategory.BRANCH -> CutCornerShape(topStart = 18.dp, bottomStart = 18.dp)
