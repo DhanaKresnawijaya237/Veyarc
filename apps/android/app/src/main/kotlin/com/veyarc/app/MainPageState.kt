@@ -16,6 +16,7 @@ internal class MainPageState : ViewModel() {
 
 class HomeDashboardState {
     internal val aiUsage = mutableStateOf<List<com.veyarc.data.storage.AssistantUsageSummary>>(emptyList())
+    internal val aiDailyUsage = mutableStateOf<List<com.veyarc.data.storage.AssistantUsageSummary>>(emptyList())
     internal val dashboard = mutableStateOf<RunDashboardSummary?>(null)
     internal val workflows = mutableStateOf<List<WorkflowSummary>>(emptyList())
 }
