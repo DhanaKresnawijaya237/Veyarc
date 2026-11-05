@@ -48,7 +48,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -91,8 +90,6 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -149,7 +146,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -159,7 +155,6 @@ import com.veyarc.automation.android.ReplayWorkflowCatalog
 import com.veyarc.data.storage.RevisionSummary
 import com.veyarc.data.storage.WorkflowRepository
 import com.veyarc.data.storage.WorkflowRevisionDocument
-import com.veyarc.data.storage.WorkflowRevisionEditorData
 import com.veyarc.data.storage.WorkflowStorageException
 import com.veyarc.model.AssetId
 import com.veyarc.model.BreakLoop
@@ -189,7 +184,6 @@ import com.veyarc.model.capturedImagesByStep
 import com.veyarc.model.cyclicSections
 import com.veyarc.model.imageSearchesByStep
 import com.veyarc.model.reusableSections
-import com.veyarc.model.walkSteps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -671,6 +665,8 @@ fun WorkflowEditorScreen(
                 }
             },
             modifier = modifier,
+            onRecord = recordingControls?.onStart,
+            onPlay = recordingControls?.onPlay,
         )
     } else {
         BackHandler { requestCloseDraft() }
@@ -930,6 +926,8 @@ private fun EmptyWorkflowEditorScreen(
     onAskAi: (() -> Unit)?,
     onOpenGuide: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onRecord: (() -> Unit)? = null,
+    onPlay: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val compact = maxHeight < 420.dp
@@ -954,6 +952,24 @@ private fun EmptyWorkflowEditorScreen(
                         if (!compact) Icon(Icons.Outlined.Tune, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                         Text("Build your next workflow", style = MaterialTheme.typography.titleLarge)
                         Text("Start fresh or open a saved workflow.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (onRecord != null || onPlay != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (onRecord != null) {
+                                    TextButton(onClick = onRecord, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                        Icon(Icons.Outlined.FiberManualRecord, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Record")
+                                    }
+                                }
+                                if (onPlay != null) {
+                                    TextButton(onClick = onPlay, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                        Icon(Icons.Outlined.PlayArrow, null, Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Play")
+                                    }
+                                }
+                            }
+                        }
                         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (compact) 2 else 1, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Button(onClick = onCreate, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                 Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
@@ -1813,6 +1829,9 @@ private fun EditorToolbar(
                             null -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
+                }
+                recording?.onStart?.let { start ->
+                    IconButton(onClick = start, enabled = !isBusy) { Icon(Icons.Outlined.FiberManualRecord, "Record workflow", tint = MaterialTheme.colorScheme.primary) }
                 }
                 IconButton(
                     onClick = onRun,

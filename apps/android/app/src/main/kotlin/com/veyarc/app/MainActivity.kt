@@ -21,7 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
 import com.veyarc.app.ui.theme.VeyarcTheme
 import com.veyarc.automation.android.AndroidDeviceSafety
 import com.veyarc.automation.android.ReplayControllerWorkflow
@@ -258,7 +257,7 @@ class MainActivity : ComponentActivity() {
                                                 WorkflowEditorScreen(
                                                     repository = workflowRepository,
                                                     session = editorSession.state,
-                                                    recordingControls = com.veyarc.feature.editor.RecordingEditorControls(onRecord = ::recordIntoWorkflow, preparing = preparingRecording),
+                                                    recordingControls = com.veyarc.feature.editor.RecordingEditorControls(onRecord = ::recordIntoWorkflow, preparing = preparingRecording, onStart = ::startRecordingFromEditor, onPlay = ::playConfiguredWorkflow),
                                                     onAskAi = onAskAi?.let { { editorSession.assistant.open(editorSession.state.assistantContext()) } },
                                                     onRunWorkflow = ::openStoredRunScreen,
                                                     onRunSequence = { revision, id -> openStoredRunScreen(revision, sectionId = id) },
@@ -399,6 +398,31 @@ class MainActivity : ComponentActivity() {
         val metadataOnlyBundle = WorkflowBundle(revision.document, emptyList(), revision.producerVersion)
         runSession.openStored(metadataOnlyBundle, sectionId, autoStart)
         workflowToRun = metadataOnlyBundle
+    }
+
+    private fun startRecordingFromEditor() {
+        if (!ReplayFloatingController.isEnabled(this)) {
+            android.widget.Toast.makeText(this, "Turn on the edge latch to record.", android.widget.Toast.LENGTH_SHORT).show()
+            openSettingsSection("latch")
+            return
+        }
+        recordingSession.controller.dismissReview()
+        recordingFolderId = null
+        fullScreenDestination = FullScreenDestination.RECORDER
+    }
+
+    private fun playConfiguredWorkflow() {
+        val target = ReplayWorkflowCatalog.selected(ReplayFloatingController.playTarget(this))
+        if (target == null) {
+            startActivity(Intent(this, WorkflowPlayPickerActivity::class.java))
+        } else {
+            handleControllerIntent(
+                Intent(ReplayFloatingController.ACTION_OPEN_WORKFLOW)
+                    .putExtra(ReplayFloatingController.EXTRA_WORKFLOW_ID, target.workflowId)
+                    .putExtra(ReplayFloatingController.EXTRA_WORKFLOW_REVISION, target.revision)
+                    .putExtra(ReplayFloatingController.EXTRA_AUTO_START, true),
+            )
+        }
     }
 
     private fun playWorkflow(workflow: WorkflowSummary) {
