@@ -13,13 +13,14 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
-private val DarkColors =
+internal val DarkColors =
     darkColorScheme(
         primary = Color(0xFFD5B9FF),
         onPrimary = Color(0xFF3D006E),
@@ -53,7 +54,7 @@ private val DarkColors =
         onError = Color(0xFF690005),
     )
 
-private val LightColors =
+internal val LightColors =
     lightColorScheme(
         primary = Color(0xFF713AA7),
         onPrimary = Color.White,
@@ -109,8 +110,12 @@ private val VeyarcShapes =
 fun VeyarcTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     particlesEnabled: Boolean = true,
+    appearance: ThemeSettings = ThemeSettings(),
     content: @Composable () -> Unit,
 ) {
+    val palette = if (darkTheme) appearance.darkPalette else appearance.lightPalette
+    val intensity = if (darkTheme) appearance.darkIntensity else appearance.lightIntensity
+    val colors = remember(palette, darkTheme, intensity) { themeColors(palette, darkTheme, intensity) }
     val view = LocalView.current
     val activity = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
     if (!view.isInEditMode && activity != null) {
@@ -124,7 +129,7 @@ fun VeyarcTheme(
     // Use shared surface colors so sheets and menus keep the same tint at every elevation.
     CompositionLocalProvider(LocalTonalElevationEnabled provides false, com.veyarc.ui.LocalParticlesEnabled provides particlesEnabled) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = colors,
             typography = VeyarcTypography,
             shapes = VeyarcShapes,
             content = content,

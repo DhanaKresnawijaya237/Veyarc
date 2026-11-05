@@ -57,6 +57,7 @@ class WorkflowPlayPickerActivity : ComponentActivity() {
                     ThemePreference.DARK -> true
                 },
                 particlesEnabled = false,
+                appearance = preferences.appearance,
             ) {
                 val loaded = workflows
                 if (!loaded.isNullOrEmpty()) {

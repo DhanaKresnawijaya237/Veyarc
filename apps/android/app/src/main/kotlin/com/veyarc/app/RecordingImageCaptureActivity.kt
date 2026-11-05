@@ -101,6 +101,7 @@ class RecordingImageCaptureActivity : ComponentActivity() {
                     ThemePreference.DARK -> true
                 },
                 particlesEnabled = false,
+                appearance = preferences.appearance,
             ) {
                 if (selected == null) {
                     Dialog(onDismissRequest = ::closePopup) {

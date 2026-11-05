@@ -134,9 +134,15 @@ class MainActivity : ComponentActivity() {
             }
             // Wait for saved appearance preferences before allocating the particle field.
             val uiPreferences by preferencesFlow.collectAsState(initial = AppUiPreferences(particlesEnabled = false))
+            var appearancePreview by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.veyarc.app.ui.theme.ThemeSettings?>(null) }
+            androidx.compose.runtime.LaunchedEffect(uiPreferences.appearance) {
+                if (appearancePreview == uiPreferences.appearance) appearancePreview = null
+            }
+            val appearance = appearancePreview ?: uiPreferences.appearance
             val systemDark = isSystemInDarkTheme()
             VeyarcTheme(
                 particlesEnabled = uiPreferences.particlesEnabled,
+                appearance = appearance,
                 darkTheme = when (uiPreferences.theme) {
                     ThemePreference.SYSTEM -> systemDark
                     ThemePreference.LIGHT -> false
@@ -313,6 +319,12 @@ class MainActivity : ComponentActivity() {
                                                 repository = workflowRepository,
                                                 refreshGeneration = resumeGeneration,
                                                 themePreference = uiPreferences.theme,
+                                                appearance = appearance,
+                                                onAppearancePreview = { appearancePreview = it },
+                                                onAppearanceSave = { value ->
+                                                    appearancePreview = value
+                                                    catalogScope.launch { AppPreferences.setAppearance(this@MainActivity, value) }
+                                                },
                                                 particlesEnabled = uiPreferences.particlesEnabled,
                                                 onParticlesEnabledChange = { enabled ->
                                                     catalogScope.launch { AppPreferences.setParticlesEnabled(this@MainActivity, enabled) }

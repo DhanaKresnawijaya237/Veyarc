@@ -20,6 +20,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,12 +39,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -111,8 +109,12 @@ fun SettingsScreen(
     onOpenHome: () -> Unit = {},
     particlesEnabled: Boolean = true,
     onParticlesEnabledChange: (Boolean) -> Unit = {},
+    appearance: com.veyarc.app.ui.theme.ThemeSettings = com.veyarc.app.ui.theme.ThemeSettings(),
+    onAppearancePreview: (com.veyarc.app.ui.theme.ThemeSettings) -> Unit = {},
+    onAppearanceSave: (com.veyarc.app.ui.theme.ThemeSettings) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val activePalette = if (themePreference == ThemePreference.DARK || (themePreference == ThemePreference.SYSTEM && isSystemInDarkTheme())) appearance.darkPalette else appearance.lightPalette
     val assistantKeys = remember(context) { com.veyarc.data.storage.AssistantKeyStore(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val shizukuProbe = remember(context) { ShizukuTouchProbe(context) }
@@ -363,7 +365,7 @@ fun SettingsScreen(
                             aiControls = aiControls,
                             latchControls = latchControls,
                             ready = accessibilityEnabled && accessibilityConnected && shizuku.binderAvailable && shizuku.permissionGranted && notificationsEnabled,
-                            theme = themePreference.name.lowercase().replaceFirstChar(Char::uppercase),
+                            theme = "${themePreference.name.lowercase().replaceFirstChar(Char::uppercase)} · ${activePalette.title}",
                             dataSummary = "${workflows.size} workflows · $runCount runs",
                             version = packageInfo.versionName,
                         )
@@ -438,22 +440,15 @@ fun SettingsScreen(
                                     }
                                 }
                                 item {
-                                    SettingsSectionBody(section == "appearance") {
-                                        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            ThemePreference.entries.forEach { option ->
-                                                SettingsChoiceTile(
-                                                    label = option.name.lowercase().replaceFirstChar(Char::uppercase),
-                                                    icon = when (option) {
-                                                        ThemePreference.SYSTEM -> Icons.Outlined.SettingsBrightness
-                                                        ThemePreference.LIGHT -> Icons.Outlined.LightMode
-                                                        ThemePreference.DARK -> Icons.Outlined.DarkMode
-                                                    },
-                                                    selected = themePreference == option,
-                                                    onClick = { onThemePreferenceChange(option) },
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            }
-                                        }
+                                    if (section == "appearance") {
+                                        AppearanceThemeSettings(
+                                            mode = themePreference,
+                                            settings = appearance,
+                                            onModeChange = onThemePreferenceChange,
+                                            onPreview = onAppearancePreview,
+                                            onSave = onAppearanceSave,
+                                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 14.dp),
+                                        )
                                     }
                                 }
                                 item {
