@@ -777,6 +777,7 @@ internal class EditorSessionOwner(application: Application) {
                     assistantConnections.loadOrMigrate(preferences.assistantModel.apiId, preferences.assistantEffort.name)
                 }
                 assistant.restoreConnections(connections)
+                scope.launch(Dispatchers.IO) { com.veyarc.feature.assistant.AssistantCatalogUpdater.refresh(application) }
             } catch (_: Exception) {
                 assistant.connectionStorageFailed()
             }

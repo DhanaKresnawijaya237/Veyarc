@@ -123,7 +123,6 @@ internal fun AssistantConnectionSettings(
     var expandedProviders by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var refreshingCatalog by remember { mutableStateOf(false) }
     var catalogStatus by remember { mutableStateOf<String?>(null) }
-    var catalogResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     fun keyStore(profile: AssistantConnection) = if (profile.id == AssistantConnection.DEEPSEEK_ID) store else AssistantKeyStore(context, profile.id)
     LaunchedEffect(profiles.connections.map { it.id }) {
         val revision = keyRevision
@@ -186,21 +185,13 @@ internal fun AssistantConnectionSettings(
                     catalogStatus = null
                     scope.launch {
                         try {
-                            var refreshed = 0
-                            val eligible = profiles.connections.filter { hasKeys[it.id] == true && it.canDiscoverModels }
-                            catalogResults = emptyMap()
-                            for (profile in eligible) {
-                                try {
-                                    val models = requireNotNull(assistant).refreshModels(profile.id)
-                                    catalogResults = catalogResults + (profile.id to "${models.size} models from provider")
-                                    refreshed++
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    catalogResults = catalogResults + (profile.id to "Couldn't refresh models. Previous list kept.")
-                                }
+                            val outcome = withContext(Dispatchers.IO) { com.veyarc.feature.assistant.AssistantCatalogUpdater.refresh(context, force = true) }
+                            catalogStatus = when (outcome) {
+                                com.veyarc.feature.assistant.AssistantCatalogUpdater.Outcome.UPDATED -> "Catalog updated"
+                                com.veyarc.feature.assistant.AssistantCatalogUpdater.Outcome.CHECKED -> "Catalog checked"
+                                com.veyarc.feature.assistant.AssistantCatalogUpdater.Outcome.UNAVAILABLE -> "Couldn't update. Saved catalog kept."
+                                com.veyarc.feature.assistant.AssistantCatalogUpdater.Outcome.SKIPPED -> "Catalog update already running"
                             }
-                            catalogStatus = if (eligible.isEmpty()) "Models available offline. Add a key for account refresh." else "$refreshed of ${eligible.size} provider model lists refreshed"
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -210,7 +201,7 @@ internal fun AssistantConnectionSettings(
                         }
                     }
                 }, enabled = !refreshingCatalog && assistant?.connectionsReady == true && !assistant.isResponding, modifier = Modifier.testTag("refresh-provider-catalog")) {
-                    if (refreshingCatalog) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, "Refresh models from providers")
+                    if (refreshingCatalog) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, "Refresh model catalog")
                 }
             }
             catalogStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -319,7 +310,6 @@ internal fun AssistantConnectionSettings(
                             }
                         }
                         com.veyarc.feature.editor.ExpansionScrollAnchor(expanded)
-                        catalogResults[profile.id]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
             }

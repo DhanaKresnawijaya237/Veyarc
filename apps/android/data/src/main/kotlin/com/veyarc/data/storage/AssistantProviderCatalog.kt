@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 
 @Serializable
@@ -21,7 +22,7 @@ data class AssistantProvider(val id: String, val name: String, val baseUrl: Stri
 
 /** Provider endpoint presets and documented defaults; live model lists belong to each connection. */
 object AssistantProviderCatalog {
-    @Serializable private data class Directory(val providers: List<AssistantProvider>)
+    @Serializable internal data class Directory(val providers: List<AssistantProvider>, val formatVersion: Int = 0, val revision: Long = 0)
     @Serializable internal data class Cache(val version: Int, val models: Map<String, List<AssistantModelConfig>> = emptyMap())
     private const val MAX_BYTES = 4 * 1024 * 1024
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -29,13 +30,16 @@ object AssistantProviderCatalog {
     val revision = revisionState.asStateFlow()
     @Volatile private var cached = Cache(2)
     private var cacheLoaded = false
-    val providers: List<AssistantProvider> by lazy {
+    @Volatile private var downloaded: Directory? = null
+    private val bundled: Directory by lazy {
         val text = javaClass.getResourceAsStream("/assistant-providers.json")!!.bufferedReader().use { it.readText() }
-        json.decodeFromString<Directory>(text).providers.also { entries ->
+        json.decodeFromString<Directory>(text).also { directory ->
+            val entries = directory.providers
             require(entries.map { it.id }.distinct().size == entries.size)
             entries.forEach { provider -> provider.models.forEach(AssistantModelConfig::validate) }
         }
     }
+    val providers: List<AssistantProvider> get() = (downloaded ?: bundled).providers
 
     private fun key(connection: AssistantConnection) = "${connection.id}|${connection.baseUrlFor(connection.defaultModel)}|${connection.protocolFor(connection.defaultModel)}"
     fun models(connection: AssistantConnection): List<AssistantModelConfig> =
@@ -44,21 +48,52 @@ object AssistantProviderCatalog {
     @Synchronized
     fun loadCached(context: Context) {
         if (cacheLoaded) return
+        downloaded = runCatching { directoryCache(context).openRead().use { validateDirectory(readBounded(it)) } }
+            .getOrNull()?.takeIf { it.revision > bundled.revision }
         // Version 1's shared third-party catalog is deliberately not reused.
         cached = runCatching {
-            cache(context).openRead().use { input ->
-                val bytes = ByteArray(MAX_BYTES + 1)
-                var count = 0
-                while (count < bytes.size) {
-                    val read = input.read(bytes, count, bytes.size - count)
-                    if (read < 0) break
-                    count += read
-                }
-                decodeCache(bytes.copyOf(count))
-            }
+            cache(context).openRead().use { decodeCache(readBounded(it)) }
         }.getOrDefault(Cache(2))
         cacheLoaded = true
         revisionState.value++
+    }
+
+    internal fun validateDirectory(bytes: ByteArray): Directory {
+        require(bytes.size <= MAX_BYTES)
+        val text = bytes.toString(Charsets.UTF_8)
+        WorkflowJson.checkNesting(text, 24)
+        return json.decodeFromString<Directory>(text).also { candidate ->
+            require(candidate.formatVersion == 1 && candidate.revision > 0)
+            val trusted = bundled.providers.associateBy { it.id }
+            require(candidate.providers.map { it.id }.toSet() == trusted.keys && candidate.providers.size == trusted.size)
+            require(candidate.providers.sumOf { it.models.size } <= 12000)
+            candidate.providers.forEach { provider ->
+                val original = trusted.getValue(provider.id)
+                // Catalog data can add models, but must never reroute credentials.
+                require(provider.baseUrl == original.baseUrl && provider.protocol == original.protocol && provider.name == original.name)
+                require(provider.models.size <= 4096 && provider.models.map { it.id }.distinct().size == provider.models.size)
+                provider.models.forEach(AssistantModelConfig::validate)
+            }
+        }
+    }
+
+    @Synchronized
+    fun saveDirectory(context: Context, bytes: ByteArray): Boolean {
+        val candidate = validateDirectory(bytes)
+        loadCached(context)
+        if (candidate.revision <= (downloaded ?: bundled).revision) return false
+        val file = directoryCache(context)
+        val output = file.startWrite()
+        try {
+            output.write(bytes)
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+        downloaded = candidate
+        revisionState.value++
+        return true
     }
 
     @Synchronized
@@ -98,4 +133,16 @@ object AssistantProviderCatalog {
     }
 
     private fun cache(context: Context) = AtomicFile(File(context.noBackupFilesDir, "assistant/provider-models-v2.json"))
+    private fun directoryCache(context: Context) = AtomicFile(File(context.noBackupFilesDir, "assistant/provider-directory-v1.json"))
+    private fun readBounded(input: InputStream): ByteArray {
+        val bytes = ByteArray(MAX_BYTES + 1)
+        var count = 0
+        while (count < bytes.size) {
+            val read = input.read(bytes, count, bytes.size - count)
+            if (read < 0) break
+            count += read
+        }
+        require(count <= MAX_BYTES)
+        return bytes.copyOf(count)
+    }
 }
