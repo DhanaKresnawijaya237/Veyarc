@@ -33,7 +33,7 @@ internal fun normalizedIntensity(value: Float): Float = if (value.isFinite()) va
 internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float): ColorScheme {
     val base = if (dark) DarkColors else LightColors
     val amount = normalizedIntensity(intensity)
-    // Give pale surfaces room for colour without oversaturating their icons.
+    // Keep background tint subtle so each mode retains its neutral base.
     fun tint(color: Color, seed: Color, strength: Float): Color {
         val lightness = color.convert(ColorSpaces.Oklab).red
         val hue = seed.convert(ColorSpaces.Oklab)
@@ -42,9 +42,8 @@ internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float)
     fun accent(color: Color): Color = tint(color, color, if (dark) 2f else 1f)
     fun surface(color: Color): Color {
         val lightness = color.convert(ColorSpaces.Oklab).red
-        val strength = if (dark) 0.2f + lightness * 0.6f else 0.4f + (1f - lightness) * 0.8f
-        val tone = if (dark) color else Color(lightness - 0.025f * amount, 0f, 0f, color.alpha, ColorSpaces.Oklab)
-        return tint(tone, palette.lightAccent, strength)
+        val strength = if (dark) 0.1f + lightness * 0.3f else 0.18f + (1f - lightness) * 0.4f
+        return tint(color, palette.lightAccent, strength)
     }
     val background = surface(base.background)
     val highest = surface(base.surfaceContainerHighest)
