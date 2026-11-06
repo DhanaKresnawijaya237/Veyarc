@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "revision": 1793971267,
+  "revision": 1793973317,
   "source": "Official provider documentation and public catalogs. Account access and new model capabilities may require review.",
   "providers": [
     {
@@ -137,25 +137,6 @@
         {"id": "@cf/meta/llama-3.1-8b-instruct", "name": "Llama 3.1 8B", "efforts": ["DEFAULT"]},
         {"id": "@cf/openai/gpt-oss-120b", "name": "GPT OSS 120B", "efforts": ["DEFAULT"], "reasoning": true},
         {"id": "@cf/openai/gpt-oss-20b", "name": "GPT OSS 20B", "efforts": ["DEFAULT"], "reasoning": true}
-      ]
-    },
-    {
-      "id": "fireworks",
-      "name": "Fireworks",
-      "baseUrl": "https://api.fireworks.ai/inference",
-      "protocol": "ANTHROPIC_MESSAGES",
-      "source": "https://docs.fireworks.ai/guides/recommended-models.md",
-      "documentationHash": "4c04a445edbb06c5272590d3e199a4ed36c6a23e3cb568037ecd2f85da96e455",
-      "models": [
-        {"id": "accounts/fireworks/models/deepseek-v4p1-flash-1017", "name": "DeepSeek V4.1 Flash 1017", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/kimi-k3p1-pro", "name": "Kimi K3.1 Pro", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/glm-5p3", "name": "GLM 5.3", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/minimax-m3", "name": "MiniMax M3", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/qwen3p7-plus", "name": "Qwen 3.7 Plus", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/gpt-oss-120b", "name": "GPT OSS 120B", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/step-3p7-flash-nvfp4", "name": "accounts/fireworks/models/step-3p7-flash-nvfp4", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/qwen3-8b", "name": "accounts/fireworks/models/qwen3-8b", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"},
-        {"id": "accounts/fireworks/models/gemma-4-31b-it", "name": "accounts/fireworks/models/gemma-4-31b-it", "efforts": ["DEFAULT"], "capabilitiesKnown": false, "protocol": "OPENAI_COMPATIBLE", "basePath": "/v1"}
       ]
     },
     {
@@ -346,29 +327,6 @@
       "models": [
         {"id": "MiniMax-M3.1-Flash", "name": "MiniMax-M3.1-Flash", "efforts": ["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"], "vision": true, "contextWindow": 1000000, "effortValues": {"LOW": "low", "MEDIUM": "medium", "HIGH": "high", "XHIGH": "xhigh", "MAX": "max"}, "reasoning": true, "catalogCompatibility": {"adaptiveThinking": true}},
         {"id": "MiniMax-M3", "name": "MiniMax-M3", "efforts": ["DEFAULT"], "vision": true, "contextWindow": 1000000, "reasoning": true}
-      ]
-    },
-    {
-      "id": "mistral",
-      "name": "Mistral",
-      "baseUrl": "https://api.mistral.ai/v1",
-      "protocol": "OPENAI_COMPATIBLE",
-      "source": "https://docs.mistral.ai/models/mistral-large-4-0; https://docs.mistral.ai/models/mistral-small-4-0-26-03",
-      "models": [
-        {"id": "mistral-large-4", "name": "Mistral Large 4", "efforts": ["DEFAULT"], "vision": true, "jsonOutput": true, "contextWindow": 1000000, "reasoning": true},
-        {"id": "mistral-small-2603", "name": "Mistral Small 4", "efforts": ["DEFAULT"], "vision": true, "jsonOutput": true, "contextWindow": 256000, "reasoning": true}
-      ]
-    },
-    {
-      "id": "nvidia",
-      "name": "NVIDIA",
-      "baseUrl": "https://integrate.api.nvidia.com/v1",
-      "protocol": "OPENAI_COMPATIBLE",
-      "source": "https://integrate.api.nvidia.com/v1/models",
-      "models": [
-        {"id": "deepseek-ai/deepseek-v4.1-flash", "name": "deepseek-ai/deepseek-v4.1-flash", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "minimaxai/minimax-m3.1-flash", "name": "minimaxai/minimax-m3.1-flash", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "z-ai/glm-5.3-flash", "name": "z-ai/glm-5.3-flash", "efforts": ["DEFAULT"], "capabilitiesKnown": false}
       ]
     },
     {
@@ -861,58 +819,6 @@
         {"id": "deepseek-v4-pro-0813", "name": "deepseek-v4-pro-0813", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
         {"id": "deepseek-v4-flash-0731", "name": "deepseek-v4-flash-0731", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
         {"id": "glm-5.2", "name": "glm-5.2", "efforts": ["DEFAULT"], "capabilitiesKnown": false}
-      ]
-    },
-    {
-      "id": "qwen-token-plan-cn",
-      "name": "Qwen Token Plan CN",
-      "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
-      "protocol": "OPENAI_COMPATIBLE",
-      "source": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
-      "documentationHash": "bd51c8ca79633a453d049c0425d88700eb8a79f46d134e9ece0c6edbd56a58d3",
-      "models": [
-        {"id": "qwen3.8-max", "name": "qwen3.8-max", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "qwen3.8-flash", "name": "qwen3.8-flash", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "qwen3.7-max", "name": "qwen3.7-max", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "qwen3.7-plus", "name": "qwen3.7-plus", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "qwen3.6-flash", "name": "qwen3.6-flash", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "deepseek-v4.1-flash", "name": "deepseek-v4.1-flash", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "deepseek-v4.1-flash-1017", "name": "deepseek-v4.1-flash-1017", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "deepseek-v4-pro", "name": "deepseek-v4-pro", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "deepseek-v4-pro-0813", "name": "deepseek-v4-pro-0813", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "deepseek-v4-flash-0731", "name": "deepseek-v4-flash-0731", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "glm-5.3", "name": "glm-5.3", "efforts": ["DEFAULT"], "capabilitiesKnown": false},
-        {"id": "glm-5.2", "name": "glm-5.2", "efforts": ["DEFAULT"], "capabilitiesKnown": false}
-      ]
-    },
-    {
-      "id": "together",
-      "name": "Together",
-      "baseUrl": "https://api.together.ai/v1",
-      "protocol": "OPENAI_COMPATIBLE",
-      "source": "https://docs.together.ai/docs/serverless/models.md",
-      "documentationHash": "f68791ccc7574e7652d45014a9b3d0252840b4ddebae58d680698e69321716e2",
-      "models": [
-        {"id": "deepseek-ai/DeepSeek-V4-Pro-0813", "name": "DeepSeek V4 Pro 0813", "efforts": ["DEFAULT"], "contextWindow": 1048576, "capabilitiesKnown": false},
-        {"id": "deepseek-ai/DeepSeek-V4.1-Flash", "name": "DeepSeek V4.1 Flash", "efforts": ["DEFAULT"], "contextWindow": 1000000, "capabilitiesKnown": false},
-        {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "name": "DeepSeek V4.1 Flash 1017", "efforts": ["DEFAULT"], "contextWindow": 1000000, "capabilitiesKnown": false},
-        {"id": "meta-models/Muse-Glimmer-30B", "name": "Muse Glimmer 30B", "efforts": ["DEFAULT"], "contextWindow": 131072, "capabilitiesKnown": false},
-        {"id": "meta-models/Muse-Spark-Open-816B-A42B", "name": "Muse Spark Open 816B A42B", "efforts": ["DEFAULT"], "contextWindow": 1048576, "capabilitiesKnown": false},
-        {"id": "MiniMaxAI/MiniMax-M3.1-Flash", "name": "MiniMax M3.1 Flash", "efforts": ["DEFAULT"], "contextWindow": 1048576, "capabilitiesKnown": false},
-        {"id": "moonshotai/Kimi-K3", "name": "Kimi K3", "efforts": ["DEFAULT"], "contextWindow": 1048576, "capabilitiesKnown": false},
-        {"id": "moonshotai/Kimi-K3.1-Pro", "name": "Kimi K3.1 Pro", "efforts": ["DEFAULT"], "contextWindow": 1048576, "capabilitiesKnown": false},
-        {"id": "nvidia/NVIDIA-Nemotron-3.5-Super-VL", "name": "NVIDIA Nemotron 3.5 Super VL", "efforts": ["DEFAULT"], "contextWindow": 262144, "capabilitiesKnown": false},
-        {"id": "openai/gpt-oss-120b", "name": "GPT-OSS 120B", "efforts": ["DEFAULT"], "contextWindow": 131072, "capabilitiesKnown": false},
-        {"id": "Prism-ML/Ternary-Bonsai-27B", "name": "Ternary Bonsai 27B", "efforts": ["DEFAULT"], "contextWindow": 262144, "capabilitiesKnown": false},
-        {"id": "Qwen/Qwen3.5-9B", "name": "Qwen3.5 9B", "efforts": ["DEFAULT"], "contextWindow": 262144, "capabilitiesKnown": false},
-        {"id": "Qwen/Qwen3.6-Plus", "name": "Qwen3.6 Plus", "efforts": ["DEFAULT"], "contextWindow": 1000000, "capabilitiesKnown": false},
-        {"id": "Qwen/Qwen3.7-Plus", "name": "Qwen3.7 Plus", "efforts": ["DEFAULT"], "contextWindow": 1000000, "capabilitiesKnown": false},
-        {"id": "Qwen/Qwen3.8-Flash", "name": "Qwen3.8 Flash", "efforts": ["DEFAULT"], "contextWindow": 1000000, "capabilitiesKnown": false},
-        {"id": "reflection/Beam-1.0-501B-A23B", "name": "Beam 1.0 501B A23B", "efforts": ["DEFAULT"], "contextWindow": 1048576, "capabilitiesKnown": false},
-        {"id": "together/Tev1-4B-experimental", "name": "Tev1 4B Experimental", "efforts": ["DEFAULT"], "contextWindow": 32768, "capabilitiesKnown": false},
-        {"id": "zai-org/GLM-5.2", "name": "GLM-5.2", "efforts": ["DEFAULT"], "contextWindow": 1048575, "capabilitiesKnown": false},
-        {"id": "zai-org/GLM-5.3", "name": "GLM-5.3", "efforts": ["DEFAULT"], "contextWindow": 1048575, "capabilitiesKnown": false},
-        {"id": "zai-org/GLM-5.3-Flash", "name": "GLM-5.3 Flash", "efforts": ["DEFAULT"], "contextWindow": 1048575, "capabilitiesKnown": false}
       ]
     },
     {

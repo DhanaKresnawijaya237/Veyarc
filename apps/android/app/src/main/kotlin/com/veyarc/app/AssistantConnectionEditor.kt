@@ -138,7 +138,7 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
         providerId, compatibility, apiVersion.takeIf { it.isNotBlank() },
     )
     val tokenLimitValid = suppliedModel?.maxOutputTokens?.let { configuredModel.maxOutputTokens!! <= it } ?: true
-    val valid = runCatching { candidate.validate() }.isSuccess && tokenLimitValid && (providerId == null || catalog != null)
+    val valid = runCatching { candidate.validate() }.isSuccess && tokenLimitValid && (providerId == null || catalog != null || existing != null)
     fun choose(value: AssistantModelConfig) {
         model = value
         defaultEffort = defaultEffort.takeIf { it in value.efforts } ?: value.efforts.first()

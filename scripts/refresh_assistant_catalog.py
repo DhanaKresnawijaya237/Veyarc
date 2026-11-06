@@ -20,7 +20,6 @@ PUBLIC = {
     "opencode": "https://opencode.ai/inference/v1/models",
     "opencode-go": "https://opencode.ai/inference/go/v1/models",
     "cerebras": "https://api.cerebras.ai/public/v1/models",
-    "nvidia": "https://integrate.api.nvidia.com/v1/models",
 }
 DOCS = {
     "openai": ("https://developers.openai.com/api/docs/models.md", "openai"),
@@ -34,11 +33,7 @@ DOCS = {
     "minimax-cn": ("https://platform.minimax.cn/docs/guides/models-intro", "minimax"),
     "ant-ling": ("https://developer.ant-ling.com/en/docs/models/ling/", "ling"),
     "groq": ("https://console.groq.com/docs/models", "groq"),
-    "fireworks": ("https://docs.fireworks.ai/guides/recommended-models.md", "fireworks"),
-    "together": ("https://docs.together.ai/docs/serverless/models.md", "together"),
-    "mistral": ("https://docs.mistral.ai/models", "mistral"),
     "qwen-token-plan": ("https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview", "qwen"),
-    "qwen-token-plan-cn": ("https://help.aliyun.com/zh/model-studio/token-plan-personal-overview", "qwen"),
     "zai": ("https://docs.z.ai/llms.txt", "zai"),
     "zai-coding-cn": ("https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3", "glm"),
     "xai": ("https://docs.x.ai/developers/models", "grok"),
@@ -123,17 +118,6 @@ def document_ids(body, kind):
     elif kind == "minimax":
         body = re.split(r"(?im)^#{1,6}\s+(?:Video|Audio)\b", body)[0]
         ids = re.findall(r"\[(MiniMax-M[\d.-]+(?:-Flash)?)\]", body)
-    elif kind == "fireworks":
-        body = body.split("## Migrating", 1)[0]
-        ids = ["accounts/fireworks/models/" + id for id in re.findall(r"https://(?:app\.)?fireworks.ai/models/fireworks/([\w-]+)", body)]
-        ids = [id for id in ids if not any(part in id for part in ("embedding", "reranker", "omni"))]
-    elif kind == "together":
-        body = body.split("## Chat", 1)[1].split("## Image", 1)[0]
-        ids = []
-        for line in body.splitlines():
-            cols = [c.strip() for c in line.strip("|").split("|")]
-            if line.startswith("|") and len(cols) > 4 and cols[3].isdigit():
-                ids.append(cols[2])
     elif kind == "qwen":
         ids = re.findall(r"\|\s*`?((?:qwen|deepseek|glm)-?[\w.-]+)`?\s*\|", body)
         ids = [id for id in ids if not any(part in id for part in ("image", "audio", "tts", "asr", "realtime"))]
@@ -144,7 +128,6 @@ def document_ids(body, kind):
             "ling": r"\bLing-\d[\w.-]*",
             "groq": r"\b(?:openai/gpt-oss-\d+b|llama-[\d.]+-[\d]+b-(?:instant|versatile)|qwen/qwen[\w.-]+)",
             "glm": r'"model"\s*:\s*"(glm-[\w.-]+)"',
-            "mistral": r"`(mistral-(?:large|small|medium)-[\w.-]+)`",
             "xiaomi": r"\bmimo-v\d[\w.-]*",
             "deepseek": r'"model"\s*:\s*"(deepseek-[\w.-]+)"',
         }
@@ -182,9 +165,6 @@ def public_models(provider, body):
             value.update(vision=any(i == "image" or i.startswith("image/") for i in inputs), capabilitiesKnown=True)
         elif isinstance(caps.get("vision"), bool):
             value.update(vision=caps["vision"], capabilitiesKnown=True)
-        # IDs-only listings cannot establish that a new model supports chat.
-        elif provider == "nvidia":
-            continue
         context = row.get("context_length") or row.get("context_window") or row.get("limit", {}).get("context") or row.get("limits", {}).get("max_context_length")
         output = row.get("max_tokens") or row.get("top_provider", {}).get("max_completion_tokens") or row.get("limit", {}).get("output") or row.get("limits", {}).get("max_completion_tokens")
         if context:
@@ -205,7 +185,7 @@ def public_models(provider, body):
             value.update(efforts=["DEFAULT"] + choices, effortValues={e: e.lower() for e in choices}, reasoning=True,
                          catalogCompatibility={"thinkingFormat": "openrouter" if provider == "openrouter" else "openai"})
         result.append(value)
-    if not result and provider != "nvidia":
+    if not result:
         raise ValueError("no supported text models in response")
     return result
 
@@ -249,8 +229,6 @@ def refresh_provider(provider):
                 raise ValueError("invalid model identifier")
             if model_id not in existing:
                 existing[model_id] = {"id": model_id, "name": model_id, "efforts": ["DEFAULT"], "capabilitiesKnown": False}
-                if id == "fireworks":
-                    existing[model_id].update(protocol="OPENAI_COMPATIBLE", basePath="/v1")
                 added += 1
             value = existing[model_id]
             if "catalogCompatibility" in candidate:
@@ -273,8 +251,6 @@ def refresh_provider(provider):
             result["documentationHash"] = fingerprint
             if fingerprint != provider.get("documentationHash"):
                 note += "; documentation changed, review capability settings"
-        if id == "nvidia":
-            note = "IDs-only response; capability review needed for new models"
         return result, note
     except Exception as error:
         return provider, f"kept previous catalog: {type(error).__name__}: {error}"
