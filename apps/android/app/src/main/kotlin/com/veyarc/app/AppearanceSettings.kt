@@ -83,8 +83,8 @@ internal fun AppearanceThemeSettings(
         }
         Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                IntensitySlider("Light intensity", settings.lightIntensity, "Soft", "Bright", { onPreview(settings.copy(lightIntensity = it)) }, { onSave(settings.copy(lightIntensity = it)) })
-                IntensitySlider("Dark intensity", settings.darkIntensity, "Charcoal", "Black", { onPreview(settings.copy(darkIntensity = it)) }, { onSave(settings.copy(darkIntensity = it)) })
+                IntensitySlider("Light colors", settings.lightIntensity, settings.lightPalette, false, { onPreview(settings.copy(lightIntensity = it)) }, { onSave(settings.copy(lightIntensity = it)) })
+                IntensitySlider("Dark colors", settings.darkIntensity, settings.darkPalette, true, { onPreview(settings.copy(darkIntensity = it)) }, { onSave(settings.copy(darkIntensity = it)) })
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -124,8 +124,10 @@ internal fun AppearanceThemeSettings(
 }
 
 @Composable
-private fun IntensitySlider(title: String, value: Float, start: String, end: String, onChange: (Float) -> Unit, onFinished: (Float) -> Unit) {
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+private fun IntensitySlider(title: String, value: Float, palette: ThemePalette, dark: Boolean, onChange: (Float) -> Unit, onFinished: (Float) -> Unit) {
     var current by remember(value) { mutableFloatStateOf(value) }
+    val gradient = remember(palette, dark) { Brush.horizontalGradient(listOf(themeColors(palette, dark, 0f).primary, themeColors(palette, dark, 1f).primary)) }
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -134,10 +136,12 @@ private fun IntensitySlider(title: String, value: Float, start: String, end: Str
         Slider(value = current, onValueChange = {
             current = it
             onChange(it)
-        }, onValueChangeFinished = { onFinished(current) }, modifier = Modifier.semantics { contentDescription = title })
+        }, onValueChangeFinished = { onFinished(current) }, modifier = Modifier.semantics { contentDescription = title }, track = {
+            Box(Modifier.fillMaxWidth().height(12.dp).clip(CircleShape).background(gradient))
+        })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(start, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(end, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Muted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Vivid", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

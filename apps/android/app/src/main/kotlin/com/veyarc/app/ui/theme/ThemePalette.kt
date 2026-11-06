@@ -2,6 +2,7 @@ package com.veyarc.app.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 
@@ -32,47 +33,36 @@ internal fun normalizedIntensity(value: Float): Float = if (value.isFinite()) va
 internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float): ColorScheme {
     val base = if (dark) DarkColors else LightColors
     val amount = normalizedIntensity(intensity)
-    // Shift surfaces together, keeping the hierarchy of cards and nested controls intact.
-    val shift = if (dark) (0.5f - amount) * 0.14f else (amount - 0.5f) * if (amount < 0.5f) 0.2f else 0.04f
+    // Change chroma in perceptual colour space, keeping each role's lightness fixed.
+    fun tint(color: Color, seed: Color, strength: Float): Color {
+        val lightness = color.convert(ColorSpaces.Oklab).red
+        val hue = seed.convert(ColorSpaces.Oklab)
+        return Color(lightness, hue.green * amount * strength, hue.blue * amount * strength, color.alpha, ColorSpaces.Oklab).convert(ColorSpaces.Srgb)
+    }
+    fun accent(color: Color): Color = tint(color, color, 2f)
     fun surface(color: Color): Color {
-        val tinted = if (palette == ThemePalette.VEYARC) {
-            color
-        } else {
-            val gray = (color.red + color.green + color.blue) / 3f
-            lerp(Color(gray, gray, gray), palette.darkAccent, if (dark) 0.025f else 0.04f)
-        }
-        return Color((tinted.red + shift).coerceIn(0f, 1f), (tinted.green + shift).coerceIn(0f, 1f), (tinted.blue + shift).coerceIn(0f, 1f))
+        val lightness = color.convert(ColorSpaces.Oklab).red
+        val strength = if (dark) 0.2f + lightness * 0.6f else 0.1f + (1f - lightness) * 0.8f
+        return tint(color, palette.lightAccent, strength)
     }
     val background = surface(base.background)
     val highest = surface(base.surfaceContainerHighest)
     val variant = surface(base.surfaceVariant)
     val textSurfaces = listOf(background, highest, variant, surface(base.surfaceDim), surface(base.surfaceBright))
-    val primary = readable(if (dark) palette.darkAccent else palette.lightAccent, textSurfaces, dark)
+    val primary = readable(accent(if (dark) palette.darkAccent else palette.lightAccent), textSurfaces, dark)
     val secondary = readable(
-        if (palette == ThemePalette.VEYARC) {
-            base.secondary
-        } else if (dark) {
-            palette.companion
-        } else {
-            lerp(palette.lightAccent, Color.Black, 0.15f)
-        },
+        accent(if (palette == ThemePalette.VEYARC) base.secondary else if (dark) palette.companion else lerp(palette.lightAccent, Color.Black, 0.15f)),
         textSurfaces,
         dark,
     )
     val tertiary = readable(
-        if (palette == ThemePalette.VEYARC) {
-            base.tertiary
-        } else if (dark) {
-            lerp(palette.darkAccent, palette.companion, 0.5f)
-        } else {
-            palette.lightAccent
-        },
+        accent(if (palette == ThemePalette.VEYARC) base.tertiary else if (dark) lerp(palette.darkAccent, palette.companion, 0.5f) else palette.lightAccent),
         textSurfaces,
         dark,
     )
-    val primaryContainer = if (palette == ThemePalette.VEYARC) base.primaryContainer else lerp(background, primary, if (dark) 0.25f else 0.12f)
-    val secondaryContainer = if (palette == ThemePalette.VEYARC) base.secondaryContainer else lerp(background, secondary, if (dark) 0.22f else 0.12f)
-    val tertiaryContainer = if (palette == ThemePalette.VEYARC) base.tertiaryContainer else lerp(background, tertiary, if (dark) 0.22f else 0.12f)
+    val primaryContainer = tint(base.primaryContainer, palette.lightAccent, 1.4f)
+    val secondaryContainer = tint(base.secondaryContainer, palette.companion, 1.8f)
+    val tertiaryContainer = tint(base.tertiaryContainer, palette.lightAccent, 1.2f)
     return base.copy(
         primary = primary,
         onPrimary = readable(base.onPrimary, listOf(primary), !dark),
@@ -86,12 +76,12 @@ internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float)
         onTertiary = readable(base.onTertiary, listOf(tertiary), !dark),
         tertiaryContainer = tertiaryContainer,
         onTertiaryContainer = readable(base.onTertiaryContainer, listOf(tertiaryContainer), dark),
-        inversePrimary = if (dark) palette.lightAccent else palette.darkAccent,
+        inversePrimary = accent(if (dark) palette.lightAccent else palette.darkAccent),
         surfaceTint = primary,
         background = background,
-        onBackground = readable(base.onBackground, textSurfaces, dark),
+        onBackground = readable(tint(base.onBackground, palette.lightAccent, 0.12f), textSurfaces, dark),
         surface = background,
-        onSurface = readable(base.onSurface, textSurfaces, dark),
+        onSurface = readable(tint(base.onSurface, palette.lightAccent, 0.12f), textSurfaces, dark),
         surfaceDim = surface(base.surfaceDim),
         surfaceBright = surface(base.surfaceBright),
         surfaceContainerLowest = surface(base.surfaceContainerLowest),
@@ -100,8 +90,8 @@ internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float)
         surfaceContainerHigh = surface(base.surfaceContainerHigh),
         surfaceContainerHighest = highest,
         surfaceVariant = variant,
-        onSurfaceVariant = readable(base.onSurfaceVariant, textSurfaces, dark),
-        outline = readable(base.outline, listOf(background, highest), dark, 3f),
+        onSurfaceVariant = readable(tint(base.onSurfaceVariant, palette.lightAccent, 0.12f), textSurfaces, dark),
+        outline = readable(tint(base.outline, palette.lightAccent, 0.2f), listOf(background, highest), dark, 3f),
         outlineVariant = surface(base.outlineVariant),
     )
 }
