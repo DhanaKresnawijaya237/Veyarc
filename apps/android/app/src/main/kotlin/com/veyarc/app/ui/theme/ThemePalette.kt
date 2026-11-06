@@ -33,18 +33,18 @@ internal fun normalizedIntensity(value: Float): Float = if (value.isFinite()) va
 internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float): ColorScheme {
     val base = if (dark) DarkColors else LightColors
     val amount = normalizedIntensity(intensity)
-    val colorStrength = if (dark) amount else amount * 1.35f
-    // Change chroma in perceptual colour space, keeping each role's lightness fixed.
+    // Give pale surfaces room for colour without oversaturating their icons.
     fun tint(color: Color, seed: Color, strength: Float): Color {
         val lightness = color.convert(ColorSpaces.Oklab).red
         val hue = seed.convert(ColorSpaces.Oklab)
-        return Color(lightness, hue.green * colorStrength * strength, hue.blue * colorStrength * strength, color.alpha, ColorSpaces.Oklab).convert(ColorSpaces.Srgb)
+        return Color(lightness, hue.green * amount * strength, hue.blue * amount * strength, color.alpha, ColorSpaces.Oklab).convert(ColorSpaces.Srgb)
     }
-    fun accent(color: Color): Color = tint(color, color, 2f)
+    fun accent(color: Color): Color = tint(color, color, if (dark) 2f else 1f)
     fun surface(color: Color): Color {
         val lightness = color.convert(ColorSpaces.Oklab).red
-        val strength = if (dark) 0.2f + lightness * 0.6f else 0.1f + (1f - lightness) * 0.8f
-        return tint(color, palette.lightAccent, strength)
+        val strength = if (dark) 0.2f + lightness * 0.6f else 0.4f + (1f - lightness) * 0.8f
+        val tone = if (dark) color else Color(lightness - 0.025f * amount, 0f, 0f, color.alpha, ColorSpaces.Oklab)
+        return tint(tone, palette.lightAccent, strength)
     }
     val background = surface(base.background)
     val highest = surface(base.surfaceContainerHighest)
@@ -61,9 +61,9 @@ internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float)
         textSurfaces,
         dark,
     )
-    val primaryContainer = tint(base.primaryContainer, palette.lightAccent, 1.4f)
-    val secondaryContainer = tint(base.secondaryContainer, palette.companion, 1.8f)
-    val tertiaryContainer = tint(base.tertiaryContainer, palette.lightAccent, 1.2f)
+    val primaryContainer = tint(base.primaryContainer, palette.lightAccent, if (dark) 1.4f else 0.45f)
+    val secondaryContainer = tint(base.secondaryContainer, palette.companion, if (dark) 1.8f else 0.6f)
+    val tertiaryContainer = tint(base.tertiaryContainer, palette.lightAccent, if (dark) 1.2f else 0.4f)
     return base.copy(
         primary = primary,
         onPrimary = readable(base.onPrimary, listOf(primary), !dark),
