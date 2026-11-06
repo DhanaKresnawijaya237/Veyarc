@@ -87,7 +87,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.veyarc.data.storage.AssistantConnection
 import com.veyarc.data.storage.AssistantConnections
 import com.veyarc.data.storage.AssistantKeyStore
-import com.veyarc.data.storage.AssistantProviderCatalog
 import com.veyarc.feature.assistant.DeepSeekEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +123,7 @@ internal fun AssistantConnectionSettings(
     var expandedProviders by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var refreshingCatalog by remember { mutableStateOf(false) }
     var catalogStatus by remember { mutableStateOf<String?>(null) }
+    var catalogResults by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     fun keyStore(profile: AssistantConnection) = if (profile.id == AssistantConnection.DEEPSEEK_ID) store else AssistantKeyStore(context, profile.id)
     LaunchedEffect(profiles.connections.map { it.id }) {
         val revision = keyRevision
@@ -186,8 +186,21 @@ internal fun AssistantConnectionSettings(
                     catalogStatus = null
                     scope.launch {
                         try {
-                            val updated = withContext(Dispatchers.IO) { AssistantProviderCatalog.refresh(context) }
-                            catalogStatus = if (updated) "Model catalog updated" else "Model catalog is up to date"
+                            var refreshed = 0
+                            val eligible = profiles.connections.filter { hasKeys[it.id] == true && it.canDiscoverModels }
+                            catalogResults = emptyMap()
+                            for (profile in eligible) {
+                                try {
+                                    val models = requireNotNull(assistant).refreshModels(profile.id)
+                                    catalogResults = catalogResults + (profile.id to "${models.size} models from provider")
+                                    refreshed++
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    catalogResults = catalogResults + (profile.id to "Couldn't refresh models. Previous list kept.")
+                                }
+                            }
+                            catalogStatus = if (eligible.isEmpty()) "Add a key to refresh provider model lists" else "$refreshed of ${eligible.size} provider model lists refreshed"
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -196,8 +209,8 @@ internal fun AssistantConnectionSettings(
                             refreshingCatalog = false
                         }
                     }
-                }, enabled = !refreshingCatalog, modifier = Modifier.testTag("refresh-provider-catalog")) {
-                    if (refreshingCatalog) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, "Refresh model catalog")
+                }, enabled = !refreshingCatalog && assistant?.connectionsReady == true && !assistant.isResponding, modifier = Modifier.testTag("refresh-provider-catalog")) {
+                    if (refreshingCatalog) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, "Refresh models from providers")
                 }
             }
             catalogStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -306,6 +319,7 @@ internal fun AssistantConnectionSettings(
                             }
                         }
                         com.veyarc.feature.editor.ExpansionScrollAnchor(expanded)
+                        catalogResults[profile.id]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
             }

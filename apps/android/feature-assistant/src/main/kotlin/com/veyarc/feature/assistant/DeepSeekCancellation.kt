@@ -19,9 +19,9 @@ class DeepSeekCancellation {
         active?.cancel()
     }
 
-    internal fun attach(value: Call) = synchronized(this) {
+    internal fun attach(value: Call, nextPage: Boolean = false) = synchronized(this) {
         checkActive()
-        require(!used)
+        require(!finished && (!used || nextPage))
         used = true
         call = value
     }

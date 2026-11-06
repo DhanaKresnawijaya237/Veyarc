@@ -762,7 +762,9 @@ internal class EditorSessionOwner(application: Application) {
                 runCatching { com.veyarc.data.storage.AssistantKeyStore(application, profile.id).readForRequest() }.getOrNull()
                     ?: throw com.veyarc.feature.assistant.DeepSeekException(com.veyarc.feature.assistant.DeepSeekFailure.KEY_REQUIRED)
             }
-            com.veyarc.feature.assistant.AssistantClient(profile).discoverModels(key)
+            val models = com.veyarc.feature.assistant.AssistantClient(profile).discoverModels(key)
+            withContext(Dispatchers.IO) { com.veyarc.data.storage.AssistantProviderCatalog.saveModels(application, profile, models) }
+            models
         },
     )
 

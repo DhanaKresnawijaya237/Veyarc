@@ -197,12 +197,10 @@ class AssistantPreviewState(
         discoveringModels = true
         discoveryJob = requireNotNull(scope).launch {
             try {
-                val catalog = withContext(Dispatchers.IO) { com.veyarc.data.storage.AssistantProviderCatalog.models(profile) }
-                val models = if (catalog.isNotEmpty()) catalog else modelDiscovery.invoke(profile)
-                models.forEach(AssistantModelConfig::validate)
+                val models = refreshModels(profile.id)
                 if (token == discoveryGeneration && connections.connections.any { it == profile }) {
-                    discoveredModels = ((if (catalog.isNotEmpty()) profile.models else emptyList()) + models).distinctBy { it.id }.map { model -> profile.models.firstOrNull { it.id == model.id } ?: model }
-                    modelDiscoveryStatus = if (catalog.isNotEmpty()) "Provider catalog. Your account may offer fewer models." else "Choose a chat model. Availability doesn't confirm its features."
+                    discoveredModels = models
+                    modelDiscoveryStatus = "${models.size} models from provider" + if (models.any { !it.capabilitiesKnown }) " · Some features aren't published" else ""
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -212,6 +210,15 @@ class AssistantPreviewState(
                 if (token == discoveryGeneration) discoveringModels = false
             }
         }
+    }
+
+    suspend fun refreshModels(connectionId: String): List<AssistantModelConfig> {
+        check(connectionsReady && !isResponding)
+        val profile = connections.connections.first { it.id == connectionId }
+        check(profile.canDiscoverModels)
+        val models = requireNotNull(modelDiscovery).invoke(profile)
+        models.forEach(AssistantModelConfig::validate)
+        return models
     }
 
     fun stopModelDiscovery() {

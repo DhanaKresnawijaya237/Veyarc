@@ -44,7 +44,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.veyarc.data.storage.AssistantConnection
 import com.veyarc.data.storage.AssistantModelConfig
-import com.veyarc.data.storage.AssistantProtocol
 import com.veyarc.data.storage.AssistantProviderCatalog
 import com.veyarc.feature.assistant.AssistantPanel
 import kotlinx.coroutines.Dispatchers
@@ -59,8 +58,7 @@ internal fun ConnectionModels(profile: AssistantConnection, busy: Boolean, disco
     val catalogRevision by AssistantProviderCatalog.revision.collectAsState()
     LaunchedEffect(profile.catalogProviderId, catalogRevision) {
         catalog = withContext(Dispatchers.IO) {
-            val native = if (profile.catalogProviderId == "deepseek") AssistantConnection.deepSeek().models.map { it.copy(protocol = AssistantProtocol.DEEPSEEK) } else emptyList()
-            (native + AssistantProviderCatalog.models(profile)).distinctBy { it.id }.map(::listedModelOptions)
+            AssistantProviderCatalog.models(profile).map(::listedModelOptions)
         }
     }
     val available = (profile.models + catalog.orEmpty() + discovered).distinctBy { it.id }
@@ -104,7 +102,7 @@ internal fun ConnectionModels(profile: AssistantConnection, busy: Boolean, disco
                 if (adding) {
                     item(key = "controls-actions") {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (profile.catalogProviderId == null && onFind != null) TextButton(onClick = onFind, enabled = !busy && !discovering, colors = ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.primary)) { Text("Find models") }
+                            if (onFind != null) TextButton(onClick = onFind, enabled = !busy && !discovering, colors = ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.primary)) { Text("Refresh from provider") }
                             TextButton(onClick = onCustom, enabled = !busy && !discovering, colors = ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.primary)) { Text("Custom model") }
                         }
                     }

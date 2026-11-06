@@ -99,10 +99,9 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
     val catalogRevision by AssistantProviderCatalog.revision.collectAsState()
     LaunchedEffect(catalogRevision) { providerCatalog = withContext(Dispatchers.IO) { AssistantProviderCatalog.providers } }
     val catalog = providerCatalog.firstOrNull { it.id == providerId }
-    val nativeDeepSeek = if (providerId == "deepseek") AssistantConnection.deepSeek().models.map { it.copy(protocol = AssistantProtocol.DEEPSEEK) } else emptyList()
-    val suppliedModels = nativeDeepSeek + catalog?.models.orEmpty()
+    val suppliedModels = discovered + if (existing != null) AssistantProviderCatalog.models(existing) else catalog?.models.orEmpty()
     val available = (suppliedModels + existing?.models.orEmpty() + discovered).distinctBy { it.id }
-    val suppliedModel = suppliedModels.firstOrNull { it.id == model.id }?.let(::listedModelOptions)
+    val suppliedModel = suppliedModels.firstOrNull { it.id == model.id && it.capabilitiesKnown }?.let(::listedModelOptions)
     val customModel = suppliedModel == null
     val configuredModel = suppliedModel?.copy(name = model.name, maxOutputTokens = model.maxOutputTokens ?: suppliedModel.maxOutputTokens) ?: model
     val selectedProtocol = configuredModel.protocol ?: protocol
@@ -215,7 +214,7 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
                 null
             },
         ) {
-            if (providerId == null && selectedProtocol in listOf(AssistantProtocol.OPENAI_COMPATIBLE, AssistantProtocol.OPENAI_RESPONSES)) {
+            if (providerId != "cloudflare-ai-gateway") {
                 TextButton(onClick = { probeKey = true }, enabled = discoveryJob == null && runCatching { AssistantConnection.validateBaseUrl(address.trim().trimEnd('/')) }.isSuccess, modifier = Modifier.fillMaxWidth().testTag("draft-find-models")) { Text(if (discoveryJob == null) "Find models" else "Loading models…") }
                 discoveryStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
@@ -346,14 +345,14 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
         AssistantKeyDialog("API key for model list", description = "Used only to load models. Not saved.", saveLabel = "Find models", onDismiss = { probeKey = false }, onSave = { key ->
             probeKey = false
             val endpoint = address.trim().trimEnd('/')
-            val probe = AssistantConnection(id, name.ifBlank { "Custom" }, endpoint, selectedProtocol, listOf(AssistantModelConfig("discovery-only")), "discovery-only")
+            val probe = AssistantConnection(id, name.ifBlank { "Custom" }, endpoint, selectedProtocol, listOf(AssistantModelConfig("discovery-only")), "discovery-only", providerId = providerId)
             val token = ++discoveryGeneration
             discoveryJob = scope.launch {
                 try {
                     val models = AssistantClient(probe).discoverModels(key)
                     if (token == discoveryGeneration && address.trim().trimEnd('/') == endpoint && selectedProtocol == probe.protocol) {
                         discovered = models
-                        discoveryStatus = "Choose a model. Its features still need to be set."
+                        discoveryStatus = if (models.any { !it.capabilitiesKnown }) "Models loaded. Some features aren't published." else "Models loaded from provider."
                         search = ""
                         choosingModel = true
                     }
@@ -392,7 +391,7 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
                     items(providers.size, key = { providers[it].id }) { index ->
                         val provider = providers[index]
                         ProviderOption(provider.id, provider.name, provider.baseUrl.substringAfter("https://").substringBefore('/'), providerId == provider.id, onClick = {
-                            val preset = if (provider.id == "deepseek") AssistantConnection.deepSeek().copy(id = id) else provider.connection(id)
+                            val preset = provider.connection(id)
                             providerId = provider.id
                             name = provider.name
                             address = provider.baseUrl
@@ -427,7 +426,7 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(value.name, style = MaterialTheme.typography.bodyLarge)
-                                    Text(if (value.vision) "Text and images" else "Text only", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(if (!value.capabilitiesKnown) "Features not published" else if (value.vision) "Text and images" else "Text only", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 if (value.id == model.id) Icon(Icons.Outlined.Check, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                             }

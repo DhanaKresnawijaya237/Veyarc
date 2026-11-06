@@ -55,6 +55,7 @@ data class AssistantModelConfig(
     val thinkingMode: String? = null,
     val compatibility: AssistantCompatibility = AssistantCompatibility(),
     val catalogCompatibility: AssistantCompatibility = AssistantCompatibility(),
+    val capabilitiesKnown: Boolean = true,
 ) {
     fun validate() {
         require(id.isNotBlank() && id.length <= 256 && id.none(Char::isISOControl))
@@ -108,7 +109,7 @@ data class AssistantConnection(
         protocol == AssistantProtocol.OPENAI_RESPONSES && baseUrl.trimEnd('/') == "https://api.openai.com/v1" -> "openai"
         else -> null
     }
-    val canDiscoverModels: Boolean get() = catalogProviderId != null || protocolFor(defaultModel) in listOf(AssistantProtocol.DEEPSEEK, AssistantProtocol.OPENAI_COMPATIBLE, AssistantProtocol.OPENAI_RESPONSES)
+    val canDiscoverModels: Boolean get() = catalogProviderId != "cloudflare-ai-gateway"
     fun protocolFor(model: AssistantModelConfig) = model.protocol ?: protocol
     fun baseUrlFor(model: AssistantModelConfig) = baseUrl.trimEnd('/') + model.basePath
     fun compatibilityFor(model: AssistantModelConfig) = model.compatibility.over(compatibility.over(model.catalogCompatibility))
