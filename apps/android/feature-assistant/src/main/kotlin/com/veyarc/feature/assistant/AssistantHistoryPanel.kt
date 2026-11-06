@@ -93,6 +93,7 @@ internal fun AssistantHistoryPanel(state: AssistantPreviewState, onDismiss: () -
         onBack = if (selecting) ::cancelSelection else null,
         backDescription = "Cancel selection",
         subtitle = if (selected.isNotEmpty()) "${selected.size} selected" else null,
+        centerTitle = true,
         headerActions = {
             val focus = LocalFocusManager.current
             val keyboard = LocalSoftwareKeyboardController.current

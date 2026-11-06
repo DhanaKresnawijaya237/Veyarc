@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -190,10 +191,11 @@ internal fun AttachmentPreview(attachment: AssistantAttachment, state: Assistant
                 }
             } else {
                 Column(Modifier.safeDrawingPadding()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Close preview") }
-                        Text(attachment.name, Modifier.weight(1f).padding(end = 16.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (landscape && attachment.kind == AttachmentKind.PDF) Text("${page + 1} / ${attachment.pageCount}", Modifier.padding(end = 16.dp), style = MaterialTheme.typography.labelLarge)
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        val pageCountVisible = landscape && attachment.kind == AttachmentKind.PDF
+                        Text(attachment.name, Modifier.fillMaxWidth().padding(horizontal = if (pageCountVisible) 96.dp else 48.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterStart)) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Close preview") }
+                        if (pageCountVisible) Text("${page + 1} / ${attachment.pageCount}", Modifier.align(Alignment.CenterEnd).padding(end = 16.dp), style = MaterialTheme.typography.labelLarge)
                     }
                     if (attachment.kind == AttachmentKind.PDF) {
                         PdfAttachmentPreview(attachment, importer, page, { page = it }, landscape, Modifier.weight(1f))
@@ -343,9 +345,9 @@ internal fun ProposalImageStrip(state: AssistantPreviewState, turn: PreviewTurn)
         Dialog(onDismissRequest = { selected = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             Surface(Modifier.fillMaxSize(), color = Color.Black) {
                 Column(Modifier.safeDrawingPadding()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selected = null }) { Icon(Icons.Outlined.Close, "Close image review", tint = Color.White) }
-                        Text(addition.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(addition.name, Modifier.fillMaxWidth().padding(horizontal = 48.dp), color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = { selected = null }, modifier = Modifier.align(Alignment.CenterStart)) { Icon(Icons.Outlined.Close, "Close image review", tint = Color.White) }
                     }
                     val result by produceState(source?.let { importer.cachedCropPreview(it, addition.crop) }?.let { Result.success(it) }, addition, source) {
                         value = withContext(Dispatchers.IO) { runCatching { importer.cropPreview(requireNotNull(source), addition.crop) } }
