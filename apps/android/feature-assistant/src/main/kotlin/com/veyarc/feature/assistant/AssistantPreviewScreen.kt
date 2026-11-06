@@ -320,10 +320,8 @@ fun AssistantPreviewScreen(state: AssistantPreviewState, onOpenSettings: (() -> 
             Column(Modifier.fillMaxSize()) {
                 if (!tightWindow) {
                     Row(Modifier.fillMaxWidth().testTag("assistant-header"), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.width(96.dp)) {
-                            IconButton(onClick = ::leave) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to editor") }
-                        }
-                        Text(chat.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        IconButton(onClick = ::leave) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to editor") }
+                        Text(chat.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
                         IconButton(onClick = state::newChat, enabled = state.canChange) { Icon(Icons.Outlined.Add, "New chat") }
                         Box {
                             IconButton(onClick = {
@@ -806,7 +804,7 @@ private fun MessageText(text: String, speaker: String, modifier: Modifier = Modi
 
 @Composable
 private fun PreviewDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    AssistantPanel(title, onDismiss, centerTitle = true, content = content)
+    AssistantPanel(title, onDismiss, content = content)
 }
 
 @Composable
@@ -829,7 +827,7 @@ internal fun Modifier.dismissChatKeyboardOnTap(): Modifier {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantPanel(title: String, onDismiss: () -> Unit, onBack: (() -> Unit)? = null, scrollBody: Boolean = true, bodyState: ScrollableState? = null, backDescription: String = "Back to models", subtitle: String? = null, headerActions: (@Composable RowScope.() -> Unit)? = null, centerTitle: Boolean = false, content: @Composable () -> Unit) {
+fun AssistantPanel(title: String, onDismiss: () -> Unit, onBack: (() -> Unit)? = null, scrollBody: Boolean = true, bodyState: ScrollableState? = null, backDescription: String = "Back to models", subtitle: String? = null, headerActions: (@Composable RowScope.() -> Unit)? = null, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
     val density = LocalDensity.current
@@ -901,10 +899,9 @@ fun AssistantPanel(title: String, onDismiss: () -> Unit, onBack: (() -> Unit)? =
                     ) {
                         Box(Modifier.fillMaxWidth().onSizeChanged { headerHeight = it.height }.testTag("assistant-panel-header").padding(horizontal = 12.dp, vertical = 4.dp).heightIn(min = 56.dp)) {
                             val endPadding = if (headerActions == null) 52.dp else 96.dp
-                            val titleAlignment = if (centerTitle) TextAlign.Center else TextAlign.Start
-                            Column(Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(start = if (centerTitle) endPadding else 52.dp, end = endPadding, top = 8.dp, bottom = 8.dp)) {
-                                Text(title, Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = titleAlignment)
-                                if (subtitle != null) Text(subtitle, Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = titleAlignment)
+                            Column(Modifier.fillMaxWidth().align(Alignment.CenterStart).padding(start = 52.dp, end = endPadding, top = 8.dp, bottom = 8.dp)) {
+                                Text(title, Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start)
+                                if (subtitle != null) Text(subtitle, Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Start)
                             }
                             IconButton(onClick = onBack ?: onDismiss, modifier = Modifier.align(Alignment.CenterStart)) {
                                 Icon(if (onBack == null) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack, if (onBack == null) "Close $title" else backDescription)
@@ -985,7 +982,7 @@ private fun InlineProposal(state: AssistantPreviewState, turn: PreviewTurn) {
         else -> colors.primary
     }
     if (allChangesVisible) {
-        AssistantPanel("All changes", onDismiss = { allChangesVisible = false }, centerTitle = true) {
+        AssistantPanel("All changes", onDismiss = { allChangesVisible = false }) {
             Text("${values.size} changes · $reviewLabel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             ProposalImageStrip(state, turn)
             SelectionContainer { ProposalChanges(values, modifier = Modifier.testTag("assistant-all-changes")) }
@@ -1115,7 +1112,7 @@ private fun ComposerOptions(sheet: String, state: AssistantPreviewState, onSelec
         "effort" -> "Effort"
         else -> "Select model"
     }
-    AssistantPanel(title, onDismiss, onBack = if (sheet == "effort") ({ onSelect("model") }) else null, scrollBody = sheet != "model" || smallModelList, bodyState = if (sheet == "model" && !smallModelList) modelList else null, centerTitle = true) {
+    AssistantPanel(title, onDismiss, onBack = if (sheet == "effort") ({ onSelect("model") }) else null, scrollBody = sheet != "model" || smallModelList, bodyState = if (sheet == "model" && !smallModelList) modelList else null) {
         when (sheet) {
             "attachments" -> {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
