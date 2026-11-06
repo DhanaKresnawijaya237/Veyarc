@@ -61,7 +61,7 @@ internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float)
         dark,
     )
     val primaryContainer = tint(base.primaryContainer, palette.lightAccent, if (dark) 1.4f else 0.45f)
-    val secondaryContainer = tint(base.secondaryContainer, palette.companion, if (dark) 1.8f else 0.6f)
+    val secondaryContainer = tint(base.secondaryContainer, if (dark) palette.companion else palette.lightAccent, if (dark) 1.8f else 0.6f)
     val tertiaryContainer = tint(base.tertiaryContainer, palette.lightAccent, if (dark) 1.2f else 0.4f)
     return base.copy(
         primary = primary,

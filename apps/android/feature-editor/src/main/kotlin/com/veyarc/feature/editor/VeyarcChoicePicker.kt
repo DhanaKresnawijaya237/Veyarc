@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -282,9 +283,11 @@ fun VeyarcChoicePicker(
                                                         option.label,
                                                         modifier = Modifier.fillMaxWidth(),
                                                         style = optionStyle,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else optionStyle.fontWeight,
                                                         textAlign = TextAlign.Center,
                                                         color = when {
                                                             option.destructive -> MaterialTheme.colorScheme.error
+                                                            isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
                                                             option.highlighted -> MaterialTheme.colorScheme.primary
                                                             else -> MaterialTheme.colorScheme.onSurface
                                                         },

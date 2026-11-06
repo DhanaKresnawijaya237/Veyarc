@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,7 +76,7 @@ internal fun StatsTabs(options: List<String>, selectedIndex: Int, onSelect: (Int
                     Modifier.weight(1f).heightIn(min = 42.dp).selectable(selectedIndex == index, role = Role.Tab, interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(index) }.padding(horizontal = 6.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, color = if (selectedIndex == index) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = if (selectedIndex == index) FontWeight.Bold else FontWeight.Medium, textAlign = TextAlign.Center, color = if (selectedIndex == index) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

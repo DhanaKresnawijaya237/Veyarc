@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.veyarc.data.storage.AssistantModelPrice
@@ -94,7 +95,7 @@ internal fun AssistantUsageCard(rows: List<AssistantUsageSummary>, daily: List<A
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(formattedItems(daily), style = MaterialTheme.typography.headlineLarge)
+                Text(formattedItems(daily), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 Text("Last 30 days" + if (mode == "Cost" && daily.any { metric(it) == null }) " · Priced usage only" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             StatsColumnChart(
