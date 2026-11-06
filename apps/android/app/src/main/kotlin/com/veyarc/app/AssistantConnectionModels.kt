@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +56,8 @@ internal fun ConnectionModels(profile: AssistantConnection, busy: Boolean, disco
     var search by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var catalog by remember { mutableStateOf<List<AssistantModelConfig>?>(null) }
-    LaunchedEffect(profile.catalogProviderId) {
+    val catalogRevision by AssistantProviderCatalog.revision.collectAsState()
+    LaunchedEffect(profile.catalogProviderId, catalogRevision) {
         catalog = withContext(Dispatchers.IO) {
             val native = if (profile.catalogProviderId == "deepseek") AssistantConnection.deepSeek().models.map { it.copy(protocol = AssistantProtocol.DEEPSEEK) } else emptyList()
             (native + AssistantProviderCatalog.models(profile)).distinctBy { it.id }.map(::listedModelOptions)

@@ -23,5 +23,6 @@ dependencies {
     implementation(project(":core-recording"))
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
+    implementation(libs.okhttp)
     ksp(libs.androidx.room.compiler)
 }

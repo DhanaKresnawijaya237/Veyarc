@@ -770,7 +770,10 @@ internal class EditorSessionOwner(application: Application) {
         scope.launch {
             val preferences = AppPreferences.observe(application).first()
             try {
-                val connections = withContext(Dispatchers.IO) { assistantConnections.loadOrMigrate(preferences.assistantModel.apiId, preferences.assistantEffort.name) }
+                val connections = withContext(Dispatchers.IO) {
+                    com.veyarc.data.storage.AssistantProviderCatalog.loadCached(application)
+                    assistantConnections.loadOrMigrate(preferences.assistantModel.apiId, preferences.assistantEffort.name)
+                }
                 assistant.restoreConnections(connections)
             } catch (_: Exception) {
                 assistant.connectionStorageFailed()

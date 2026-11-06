@@ -225,6 +225,10 @@ class AssistantPreviewState(
 
     fun restoreConnections(value: AssistantConnections) {
         value.validate()
+        if (connections != value) {
+            connectionTestResults = connectionTestResults.filterKeys { id -> connections.connections.firstOrNull { it.id == id } == value.connections.firstOrNull { it.id == id } }
+            connectionTestStatus = null
+        }
         connections = value
         connectionsReady = true
         connectionError = null

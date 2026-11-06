@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,7 +96,8 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
     var modelOverrides by remember { mutableStateOf(false) }
     var kwargs by remember(model.id, modelOverrides) { mutableStateOf((if (modelOverrides) model.compatibility else compatibility).chatTemplateKwargs?.toString().orEmpty()) }
     var providerCatalog by remember { mutableStateOf(emptyList<com.veyarc.data.storage.AssistantProvider>()) }
-    LaunchedEffect(Unit) { providerCatalog = withContext(Dispatchers.IO) { AssistantProviderCatalog.providers } }
+    val catalogRevision by AssistantProviderCatalog.revision.collectAsState()
+    LaunchedEffect(catalogRevision) { providerCatalog = withContext(Dispatchers.IO) { AssistantProviderCatalog.providers } }
     val catalog = providerCatalog.firstOrNull { it.id == providerId }
     val nativeDeepSeek = if (providerId == "deepseek") AssistantConnection.deepSeek().models.map { it.copy(protocol = AssistantProtocol.DEEPSEEK) } else emptyList()
     val suppliedModels = nativeDeepSeek + catalog?.models.orEmpty()

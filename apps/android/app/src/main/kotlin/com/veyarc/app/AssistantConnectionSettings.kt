@@ -35,13 +35,17 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +77,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
@@ -82,7 +87,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.veyarc.data.storage.AssistantConnection
 import com.veyarc.data.storage.AssistantConnections
 import com.veyarc.data.storage.AssistantKeyStore
+import com.veyarc.data.storage.AssistantProviderCatalog
 import com.veyarc.feature.assistant.DeepSeekEffort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +122,8 @@ internal fun AssistantConnectionSettings(
     var addingModel by remember { mutableStateOf(false) }
     var keyRevision by remember { mutableStateOf(0) }
     var expandedProviders by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var refreshingCatalog by remember { mutableStateOf(false) }
+    var catalogStatus by remember { mutableStateOf<String?>(null) }
     fun keyStore(profile: AssistantConnection) = if (profile.id == AssistantConnection.DEEPSEEK_ID) store else AssistantKeyStore(context, profile.id)
     LaunchedEffect(profiles.connections.map { it.id }) {
         val revision = keyRevision
@@ -169,12 +178,45 @@ internal fun AssistantConnectionSettings(
         }
     }, {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Providers", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = {
+                    if (refreshingCatalog) return@IconButton
+                    refreshingCatalog = true
+                    catalogStatus = null
+                    scope.launch {
+                        try {
+                            val updated = withContext(Dispatchers.IO) { AssistantProviderCatalog.refresh(context) }
+                            catalogStatus = if (updated) "Model catalog updated" else "Model catalog is up to date"
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            catalogStatus = "Couldn't refresh. Current model catalog kept."
+                        } finally {
+                            refreshingCatalog = false
+                        }
+                    }
+                }, enabled = !refreshingCatalog, modifier = Modifier.testTag("refresh-provider-catalog")) {
+                    if (refreshingCatalog) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, "Refresh model catalog")
+                }
+            }
+            catalogStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             assistant?.connectionTestStatus?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
             }
             profiles.connections.forEach { profile ->
                 val expanded = profile.id in expandedProviders
+                var menuOpen by remember(profile.id) { mutableStateOf(false) }
+                val result = assistant?.connectionTestResults?.get(profile.id)
+                val failed = result?.startsWith("Not connected") == true
+                val status = when {
+                    profile.id !in hasKeys && busy -> "Checking key…"
+                    hasKeys[profile.id] != true -> "Add an API key"
+                    failed -> "Connection failed"
+                    result != null -> result
+                    else -> "Key saved · Not tested"
+                }
                 Surface(Modifier.fillMaxWidth().testTag("connection-group-${profile.id}"), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
@@ -187,15 +229,37 @@ internal fun AssistantConnectionSettings(
                         ) {
                             ProviderLogo(profile.catalogProviderId, Modifier.size(48.dp))
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(profile.name, style = MaterialTheme.typography.titleMedium)
-                                if (profiles.defaultConnectionId == profile.id) Text("Default", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(profile.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (profiles.defaultConnectionId == profile.id) Text("Default", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text(status, style = MaterialTheme.typography.labelMedium, color = when {
+                                    failed -> MaterialTheme.colorScheme.error
+                                    result == "Connected" -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                })
                             }
                             if (assistant != null) {
-                                IconButton(onClick = { save(profiles.copy(defaultConnectionId = profile.id)) }, enabled = !busy && assistant.connectionsReady) {
-                                    Icon(Icons.Outlined.Star, if (profiles.defaultConnectionId == profile.id) "Default for new chats" else "Use ${profile.name} for new chats", tint = if (profiles.defaultConnectionId == profile.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (!busy && hasKeys[profile.id] != true) {
+                                    IconButton(onClick = { keyProfile = profile }) { Icon(Icons.Outlined.Key, "Add ${profile.name} API key", tint = MaterialTheme.colorScheme.primary) }
                                 }
-                                IconButton(onClick = { editProfile = profile }, enabled = !busy && assistant.connectionsReady) { Icon(Icons.Outlined.Edit, "Edit ${profile.name}", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (assistant.connectionsReady) 1f else 0.38f)) }
-                                IconButton(onClick = { removingProfile = profile }, enabled = !busy && profiles.connections.size > 1 && assistant.connectionsReady) { Icon(Icons.Outlined.DeleteOutline, "Remove ${profile.name} connection", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (profiles.connections.size > 1 && assistant.connectionsReady) 1f else 0.38f)) }
+                                Box {
+                                    IconButton(onClick = { menuOpen = true }, enabled = !busy && assistant.connectionsReady) { Icon(Icons.Outlined.MoreVert, "${profile.name} options") }
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 0.dp) {
+                                        DropdownMenuItem(text = { Text(if (profiles.defaultConnectionId == profile.id) "Default for new chats" else "Use for new chats") }, leadingIcon = { Icon(Icons.Outlined.Star, null, tint = if (profiles.defaultConnectionId == profile.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }, onClick = {
+                                            menuOpen = false
+                                            save(profiles.copy(defaultConnectionId = profile.id))
+                                        })
+                                        DropdownMenuItem(text = { Text("Edit connection") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = {
+                                            menuOpen = false
+                                            editProfile = profile
+                                        })
+                                        DropdownMenuItem(text = { Text("Remove connection", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = profiles.connections.size > 1, onClick = {
+                                            menuOpen = false
+                                            removingProfile = profile
+                                        })
+                                    }
+                                }
                             }
                         }
                         AnimatedVisibility(expanded, enter = expandVertically(tween(140)) + fadeIn(tween(100)), exit = shrinkVertically(tween(120)) + fadeOut(tween(80))) {
@@ -238,12 +302,10 @@ internal fun AssistantConnectionSettings(
                                     IconButton(onClick = { keyProfile = profile }, enabled = !busy) { Icon(if (hasKeys[profile.id] == true) Icons.Outlined.Edit else Icons.Outlined.Add, if (hasKeys[profile.id] == true) "Replace API key" else "Add API key", tint = MaterialTheme.colorScheme.onSurface) }
                                     IconButton(onClick = { removingKey = profile }, enabled = !busy) { Icon(Icons.Outlined.DeleteOutline, "Remove API key", tint = MaterialTheme.colorScheme.onSurface) }
                                 }
+                                if (failed && result != null) Text(result, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                         }
                         com.veyarc.feature.editor.ExpansionScrollAnchor(expanded)
-                        assistant?.connectionTestResults?.get(profile.id)?.let { result ->
-                            Text(result, style = MaterialTheme.typography.bodySmall, color = if (result.startsWith("Not connected")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
                     }
                 }
             }
