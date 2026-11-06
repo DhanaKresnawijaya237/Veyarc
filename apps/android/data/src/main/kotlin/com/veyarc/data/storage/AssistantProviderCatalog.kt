@@ -38,8 +38,8 @@ object AssistantProviderCatalog {
     }
 
     private fun key(connection: AssistantConnection) = "${connection.id}|${connection.baseUrlFor(connection.defaultModel)}|${connection.protocolFor(connection.defaultModel)}"
-    fun models(connection: AssistantConnection): List<AssistantModelConfig> = cached.models[key(connection)]
-        ?: providers.firstOrNull { it.id == connection.catalogProviderId }?.models.orEmpty()
+    fun models(connection: AssistantConnection): List<AssistantModelConfig> =
+        (cached.models[key(connection)].orEmpty() + providers.firstOrNull { it.id == connection.catalogProviderId }?.models.orEmpty()).distinctBy { it.id }
 
     @Synchronized
     fun loadCached(context: Context) {

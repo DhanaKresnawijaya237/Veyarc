@@ -200,7 +200,7 @@ internal fun AssistantConnectionSettings(
                                     catalogResults = catalogResults + (profile.id to "Couldn't refresh models. Previous list kept.")
                                 }
                             }
-                            catalogStatus = if (eligible.isEmpty()) "Add a key to refresh provider model lists" else "$refreshed of ${eligible.size} provider model lists refreshed"
+                            catalogStatus = if (eligible.isEmpty()) "Models available offline. Add a key for account refresh." else "$refreshed of ${eligible.size} provider model lists refreshed"
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
