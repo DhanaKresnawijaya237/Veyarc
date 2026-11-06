@@ -127,7 +127,7 @@ internal fun AppearanceThemeSettings(
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 private fun IntensitySlider(title: String, value: Float, palette: ThemePalette, dark: Boolean, onChange: (Float) -> Unit, onFinished: (Float) -> Unit) {
     var current by remember(value) { mutableFloatStateOf(value) }
-    val gradient = remember(palette, dark) { Brush.horizontalGradient(listOf(themeColors(palette, dark, 0f).primary, themeColors(palette, dark, 1f).primary)) }
+    val gradient = remember(palette, dark) { Brush.horizontalGradient(listOf(themeColors(palette, dark, 0f).primaryContainer, themeColors(palette, dark, 1f).primaryContainer)) }
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

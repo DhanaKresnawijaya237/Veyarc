@@ -33,11 +33,12 @@ internal fun normalizedIntensity(value: Float): Float = if (value.isFinite()) va
 internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float): ColorScheme {
     val base = if (dark) DarkColors else LightColors
     val amount = normalizedIntensity(intensity)
+    val colorStrength = if (dark) amount else amount * 1.35f
     // Change chroma in perceptual colour space, keeping each role's lightness fixed.
     fun tint(color: Color, seed: Color, strength: Float): Color {
         val lightness = color.convert(ColorSpaces.Oklab).red
         val hue = seed.convert(ColorSpaces.Oklab)
-        return Color(lightness, hue.green * amount * strength, hue.blue * amount * strength, color.alpha, ColorSpaces.Oklab).convert(ColorSpaces.Srgb)
+        return Color(lightness, hue.green * colorStrength * strength, hue.blue * colorStrength * strength, color.alpha, ColorSpaces.Oklab).convert(ColorSpaces.Srgb)
     }
     fun accent(color: Color): Color = tint(color, color, 2f)
     fun surface(color: Color): Color {
