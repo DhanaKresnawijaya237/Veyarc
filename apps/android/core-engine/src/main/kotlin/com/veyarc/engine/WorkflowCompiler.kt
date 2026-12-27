@@ -54,6 +54,15 @@ object WorkflowCompiler {
         errors += WorkflowValidator.validate(document).map(::invalidWorkflowError)
         if (errors.isNotEmpty()) return failure(errors)
         val definitions = document.steps.reusableSections()
+        val sectionIndices = if (definitions.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<String, Int>(definitions.size * 2).apply {
+                document.steps.forEachIndexed { idx, step ->
+                    if (step is ReusableSection) putIfAbsent(step.id, idx)
+                }
+            }
+        }
         if (entrySectionId != null && entrySectionId !in definitions) return failure(listOf(CompilationError(CompilationErrorCode.INVALID_WORKFLOW, "/steps", "Choose an existing saved sequence")))
         val entrySteps = if (entrySectionId == null) {
             document.steps
@@ -76,7 +85,7 @@ object WorkflowCompiler {
             val section = definitions.getValue(id)
             val body = requireNotNull(section.resolveBody(document.steps))
             used[id] = section to body
-            validateCapabilities(body, "/steps/${document.steps.indexOf(section)}/bodySteps", capabilities, errors)
+            validateCapabilities(body, "/steps/${sectionIndices[section.id] ?: document.steps.indexOf(section)}/bodySteps", capabilities, errors)
             pending.addLast(id to true)
             body.walkSteps().filterIsInstance<RunSection>().forEach { pending.addLast(it.sectionId to false) }
         }
@@ -372,28 +381,91 @@ object WorkflowCompiler {
         var totalRuntime = Cost(0L, false)
         var maxDepth = depth
         var maxLoopBound = 0
-        val indices = steps.mapIndexed { index, step -> step.id to index }.toMap()
-        val jumpVisits = mutableMapOf<String, Int>()
-        val stepCosts = if (followJumps && steps.any { it is Jump }) mutableMapOf<Int, StepCost>() else null
+        val hasJump = followJumps && steps.any { it is Jump }
+        if (!hasJump) {
+            var analyzedSteps = 0L
+            for (step in steps) {
+                if (++analyzedSteps > MAX_CONTROL_FLOW_ANALYSIS_STEPS) {
+                    return ControlFlowAnalysis(Long.MAX_VALUE, Long.MAX_VALUE, maxDepth, maxLoopBound, true)
+                }
+                val cost = analyzeStep(step, depth, followJumps, sections)
+                totalSteps = add(totalSteps, cost.steps)
+                totalRuntime = add(totalRuntime, cost.runtime)
+                maxDepth = maxOf(maxDepth, cost.maxDepth)
+                maxLoopBound = maxOf(maxLoopBound, cost.maxLoopBound)
+            }
+            return ControlFlowAnalysis(
+                worstCaseStepCount = totalSteps.value,
+                worstCaseRuntimeMs = totalRuntime.value,
+                maxNestingDepth = maxDepth,
+                maxLoopBound = maxLoopBound,
+                arithmeticOverflow = totalSteps.overflowed || totalRuntime.overflowed,
+            )
+        }
+
+        val indices = HashMap<String, Int>(steps.size * 2)
+        for (i in steps.indices) {
+            indices[steps[i].id] = i
+        }
+        val jumpTargets = IntArray(steps.size) { -1 }
+        for (i in steps.indices) {
+            val step = steps[i]
+            if (step is Jump) {
+                val target = indices[step.targetStepId]
+                if (target != null && target != i) {
+                    jumpTargets[i] = target
+                }
+            }
+        }
+        val jumpVisits = IntArray(steps.size)
+        val stepCosts = arrayOfNulls<StepCost>(steps.size)
         var index = 0
-        var analyzedSteps = 0
+        var analyzedSteps = 0L
 
         while (index in steps.indices) {
             if (++analyzedSteps > MAX_CONTROL_FLOW_ANALYSIS_STEPS) {
                 return ControlFlowAnalysis(Long.MAX_VALUE, Long.MAX_VALUE, maxDepth, maxLoopBound, true)
             }
             val step = steps[index]
-            val cost = stepCosts?.getOrPut(index) { analyzeStep(step, depth, followJumps, sections) } ?: analyzeStep(step, depth, followJumps, sections)
+            val cost = stepCosts[index] ?: analyzeStep(step, depth, followJumps, sections).also { stepCosts[index] = it }
             totalSteps = add(totalSteps, cost.steps)
             totalRuntime = add(totalRuntime, cost.runtime)
             maxDepth = maxOf(maxDepth, cost.maxDepth)
             maxLoopBound = maxOf(maxLoopBound, cost.maxLoopBound)
 
-            if (followJumps && step is Jump) {
-                val visits = jumpVisits.getOrDefault(step.id, 0) + 1
-                jumpVisits[step.id] = visits
-                val target = indices[step.targetStepId]
-                if (visits < step.maxVisits && target != null && target != index) {
+            if (step is Jump) {
+                val visits = ++jumpVisits[index]
+                val target = jumpTargets[index]
+                if (visits < step.maxVisits && target >= 0) {
+                    if (target < index && !hasUnexhaustedJump(steps, jumpTargets, jumpVisits, target, index)) {
+                        val remainingCycles = (step.maxVisits - visits).toLong()
+                        val cycleLength = (index - target + 1).toLong()
+                        val stepsBudgetRemaining = MAX_CONTROL_FLOW_ANALYSIS_STEPS - analyzedSteps
+                        if (remainingCycles * cycleLength > stepsBudgetRemaining) {
+                            val reachableEnd = minOf(index + 1, target + stepsBudgetRemaining.toInt())
+                            for (k in target until reachableEnd) {
+                                val cycleStepCost = stepCosts[k] ?: analyzeStep(steps[k], depth, followJumps, sections).also { stepCosts[k] = it }
+                                maxDepth = maxOf(maxDepth, cycleStepCost.maxDepth)
+                                maxLoopBound = maxOf(maxLoopBound, cycleStepCost.maxLoopBound)
+                            }
+                            return ControlFlowAnalysis(Long.MAX_VALUE, Long.MAX_VALUE, maxDepth, maxLoopBound, true)
+                        }
+                        var cycleSteps = Cost(0L, false)
+                        var cycleRuntime = Cost(0L, false)
+                        for (k in target..index) {
+                            val cycleStepCost = stepCosts[k] ?: analyzeStep(steps[k], depth, followJumps, sections).also { stepCosts[k] = it }
+                            cycleSteps = add(cycleSteps, cycleStepCost.steps)
+                            cycleRuntime = add(cycleRuntime, cycleStepCost.runtime)
+                            maxDepth = maxOf(maxDepth, cycleStepCost.maxDepth)
+                            maxLoopBound = maxOf(maxLoopBound, cycleStepCost.maxLoopBound)
+                        }
+                        totalSteps = add(totalSteps, multiply(cycleSteps.value, remainingCycles, cycleSteps.overflowed))
+                        totalRuntime = add(totalRuntime, multiply(cycleRuntime.value, remainingCycles, cycleRuntime.overflowed))
+                        analyzedSteps += remainingCycles * cycleLength
+                        jumpVisits[index] = step.maxVisits
+                        index++
+                        continue
+                    }
                     index = target
                     continue
                 }
@@ -408,6 +480,21 @@ object WorkflowCompiler {
             maxLoopBound = maxLoopBound,
             arithmeticOverflow = totalSteps.overflowed || totalRuntime.overflowed,
         )
+    }
+
+    private fun hasUnexhaustedJump(
+        steps: List<WorkflowStep>,
+        jumpTargets: IntArray,
+        jumpVisits: IntArray,
+        startInclusive: Int,
+        endExclusive: Int,
+    ): Boolean {
+        for (k in startInclusive until endExclusive) {
+            if (jumpTargets[k] >= 0 && jumpVisits[k] < (steps[k] as Jump).maxVisits) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun analyzeStep(step: WorkflowStep, depth: Int, followJumps: Boolean, sections: Map<String, ControlFlowAnalysis>): StepCost {

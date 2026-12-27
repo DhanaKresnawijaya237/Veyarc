@@ -666,7 +666,13 @@ class WorkflowRunController(
         }
         if (event is RunEvent.StepFinished) {
             val current = _state.value
-            notifications.showRunning(document.name, current.completedSteps, current.review.plan?.analysis?.estimatedStepCount)
+            notifications.showRunning(
+                document.name,
+                current.completedSteps,
+                current.review.plan?.analysis?.estimatedStepCount,
+                paused = current.phase == WorkflowRunPhase.PAUSED,
+                immediate = false,
+            )
         }
     }
 

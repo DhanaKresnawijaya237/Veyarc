@@ -17,6 +17,7 @@ import com.veyarc.model.Operand
 import com.veyarc.model.OrientationCondition
 import com.veyarc.model.PackageName
 import com.veyarc.model.PixelColorCondition
+import com.veyarc.model.ScalarValue
 import com.veyarc.model.StepOutcome
 import com.veyarc.model.StepResultCondition
 import com.veyarc.model.StopReason
@@ -25,6 +26,8 @@ import com.veyarc.model.VariableName
 import com.veyarc.model.VariableOperand
 import com.veyarc.model.variableType
 import com.veyarc.model.withCaptureNames
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
@@ -41,6 +44,7 @@ class WorkflowRunner {
         pause: PauseSignal = PauseSignals.NONE,
         eventSink: (RunEvent) -> Unit = {},
         startupPackage: PackageName? = null,
+        retainEvents: Boolean = true,
     ): WorkflowRunResult {
         if (!active.compareAndSet(false, true)) {
             val failure = RunFailure(
@@ -68,6 +72,7 @@ class WorkflowRunner {
             eventSink = eventSink,
             startupPackage = startupPackage,
             startedAtMs = clock.nowMs(),
+            retainEvents = retainEvents,
         )
         state.emit(
             RunEvent.Started(
@@ -107,39 +112,42 @@ class WorkflowRunner {
         while (index in steps.indices) {
             val step = steps[index]
             state.currentStepId = step.id
-            state.currentPath = "/steps/${step.id}"
             ensureBoundary(state)
             if (step is ExecutionStep.StageBoundary) {
                 index++
                 continue
             }
-            var execution = executeStep(step, state)
+            val execution = executeStep(step, state)
             if (execution.halt != null || execution.control != null) return execution
 
-            if (step is ExecutionStep.Jump) {
+            val targetId = if (step is ExecutionStep.Jump) {
                 val previousVisits = state.jumpVisits.getOrDefault(step.id, 0)
                 val visits = if (previousVisits < step.maxVisits) previousVisits + 1 else previousVisits
                 state.jumpVisits[step.id] = visits
-                if (visits < step.maxVisits) {
-                    execution = execution.copy(jumpTargetId = step.targetStepId)
-                }
+                if (visits < step.maxVisits) step.targetStepId else execution.jumpTargetId
+            } else {
+                execution.jumpTargetId
             }
-            val targetId = execution.jumpTargetId
             if (targetId != null) {
-                val targetIndex = steps.indexOfFirst { it.id == targetId }
-                if (targetIndex < 0) return execution
+                val targetIndex = state.stepIndexOf(steps, targetId)
+                if (targetIndex < 0) {
+                    return if (execution.jumpTargetId == targetId) {
+                        execution
+                    } else {
+                        execution.copy(jumpTargetId = targetId)
+                    }
+                }
                 check(step !is ExecutionStep.Jump || targetIndex != index) { "Go to cannot target itself" }
                 index = targetIndex
             } else {
                 index++
             }
         }
-        return StepExecution(StepOutcome.COMPLETED)
+        return COMPLETED_EXECUTION
     }
 
     private fun executeStep(step: ExecutionStep, state: RunState): StepExecution {
         state.currentStepId = step.id
-        state.currentPath = "/steps/${step.id}"
         ensureBoundary(state)
         state.emit(RunEvent.StepStarted(state.nowMs(), step.id, state.sectionCallId, state.sectionCallPath))
         var finished = false
@@ -181,69 +189,143 @@ class WorkflowRunner {
             check(step.sectionId !in state.activeSections) { "Saved blocks cannot call themselves" }
             val section = state.plan.sections.getValue(step.sectionId)
             check(step.inputs.keys.all { it in section.inputs } && step.outputs.keys.all { it in section.outputs }) { "The sequence's inputs or outputs changed. Review this call." }
-            check(step.outputs.values.toSet().size == step.outputs.size) { "Save each output to a different variable" }
-            val arguments = section.inputs.associateWith { name ->
-                val declaration = state.plan.variables.getValue(name)
-                val value = step.inputs[name]?.let { resolveOperand(it, state) } ?: declaration.initialValue
-                check(value.variableType() == declaration.type) { "Choose a value with the same type as $name" }
-                value
+            check(hasUniqueValues(step.outputs)) { "Save each output to a different variable" }
+            val isIsolatedScope = section.inputs.isNotEmpty() || section.outputs.isNotEmpty()
+            val sectionVariables = if (isIsolatedScope) {
+                val frame = ScopedVariables(state.plan.initialVariables, initialCapacity = maxOf(4, section.inputs.size * 2))
+                for (name in section.inputs) {
+                    val declaration = state.plan.variables.getValue(name)
+                    val inputOperand = step.inputs[name]
+                    val value = inputOperand?.let { resolveOperand(it, state) } ?: declaration.initialValue
+                    check(value.variableType() == declaration.type) { "Choose a value with the same type as $name" }
+                    if (inputOperand != null) frame.put(name, value)
+                }
+                frame
+            } else {
+                null
             }
             step.outputs.forEach { (name, target) -> check(state.plan.variables.getValue(name).type == state.plan.variables.getValue(target).type) { "Choose a variable with the same type as $name" } }
-            val callerVariables = if (section.inputs.isNotEmpty() || section.outputs.isNotEmpty()) state.variables.toMap() else null
-            var returnedValues: Map<String, com.veyarc.model.ScalarValue> = emptyMap()
+
+            val callerVariables = if (sectionVariables != null) state.variables else null
+            var singleOutputTarget: String? = null
+            var singleOutputValue: ScalarValue? = null
+            var returnedTargets: Array<String>? = null
+            var returnedValues: Array<ScalarValue>? = null
             val previousResults = state.imageResults
-            val captures = section.captureAliases.values.toSet()
+            val captures = section.captureAliasValues
             val previousAliases = state.captureAliases
             val previousPath = state.sectionCallPath
-            val previousActive = state.activeSections
-            val previousOutcomes = section.stepIds.associateWith { state.stepOutcomes.getValue(it) }
-            val previousJumps = section.stepIds.mapNotNull { id -> state.jumpVisits[id]?.let { id to it } }.toMap()
-            state.sectionCallPath = immutableList(previousPath + step.id)
-            state.activeSections = previousActive + step.sectionId
-            state.captureAliases = section.captureAliases
-            state.imageResults = mutableMapOf()
-            section.stepIds.forEach {
-                state.stepOutcomes[it] = StepOutcome.NOT_EXECUTED
-                state.jumpVisits.remove(it)
-            }
-            try {
-                if (callerVariables != null) {
-                    state.variables.clear()
-                    state.variables.putAll(state.plan.variables.mapValues { it.value.initialValue })
-                    state.variables.putAll(arguments)
+            val stepIds = section.stepIdArray
+            val previousOutcomes = if (stepIds.isEmpty()) {
+                EMPTY_OUTCOMES
+            } else {
+                Array(stepIds.size) { i ->
+                    val id = stepIds[i]
+                    val prev = state.stepOutcomes.getValue(id)
+                    state.stepOutcomes[id] = StepOutcome.NOT_EXECUTED
+                    prev
                 }
-                state.driver.releaseCapturedImages(captures)
+            }
+            var previousJumpIds: ArrayList<String>? = null
+            var previousJumpCounts: ArrayList<Int>? = null
+            if (state.jumpVisits.isNotEmpty() && stepIds.isNotEmpty()) {
+                for (i in stepIds.indices) {
+                    val id = stepIds[i]
+                    val count = state.jumpVisits.remove(id)
+                    if (count != null) {
+                        val ids = previousJumpIds ?: ArrayList<String>(4).also { previousJumpIds = it }
+                        val counts = previousJumpCounts ?: ArrayList<Int>(4).also { previousJumpCounts = it }
+                        ids.add(id)
+                        counts.add(count)
+                    }
+                }
+            }
+
+            state.sectionCallPath = if (previousPath.isEmpty()) {
+                Collections.singletonList(step.id)
+            } else {
+                val nextPath = ArrayList<String>(previousPath.size + 1)
+                nextPath.addAll(previousPath)
+                nextPath.add(step.id)
+                Collections.unmodifiableList(nextPath)
+            }
+            state.activeSections.add(step.sectionId)
+            state.captureAliases = section.captureAliases
+            state.imageResults = null
+            try {
+                if (sectionVariables != null) {
+                    state.variables = sectionVariables
+                }
+                if (captures.isNotEmpty()) state.driver.releaseCapturedImages(captures)
                 val result = executeSteps(section.steps, state)
                 check(result.jumpTargetId == null) { "A section cannot jump outside its body" }
                 check(result.control == null || result.control == ControlExit.RETURN_SECTION) { "A saved sequence cannot exit its caller's loop" }
-                if (result.halt == null) returnedValues = step.outputs.entries.associate { (name, target) -> target to state.variables.getValue(name) }
-                result.copy(control = null)
+                if (result.halt == null && step.outputs.isNotEmpty()) {
+                    val outputCount = step.outputs.size
+                    if (outputCount == 1) {
+                        val entry = step.outputs.entries.first()
+                        singleOutputTarget = entry.value
+                        singleOutputValue = state.variables.getValue(entry.key)
+                    } else {
+                        val targets = arrayOfNulls<String>(outputCount)
+                        val values = arrayOfNulls<ScalarValue>(outputCount)
+                        var idx = 0
+                        for ((name, target) in step.outputs) {
+                            targets[idx] = target
+                            values[idx] = state.variables.getValue(name)
+                            idx++
+                        }
+                        @Suppress("UNCHECKED_CAST")
+                        returnedTargets = targets as Array<String>
+                        @Suppress("UNCHECKED_CAST")
+                        returnedValues = values as Array<ScalarValue>
+                    }
+                }
+                if (result.control == null) result else result.copy(control = null)
             } finally {
                 var cleanupSucceeded = false
                 try {
-                    state.driver.releaseCapturedImages(captures)
+                    if (captures.isNotEmpty()) state.driver.releaseCapturedImages(captures)
                     cleanupSucceeded = true
                 } finally {
                     if (callerVariables != null) {
-                        state.variables.clear()
-                        state.variables.putAll(callerVariables)
-                        if (cleanupSucceeded && !state.cancellation.isCancellationRequested()) state.variables.putAll(returnedValues)
+                        state.variables = callerVariables
+                        if (cleanupSucceeded && !state.cancellation.isCancellationRequested()) {
+                            if (singleOutputTarget != null && singleOutputValue != null) {
+                                callerVariables.put(singleOutputTarget, singleOutputValue)
+                            } else if (returnedTargets != null && returnedValues != null) {
+                                for (i in returnedTargets.indices) {
+                                    callerVariables.put(returnedTargets[i], returnedValues[i])
+                                }
+                            }
+                        }
                     }
                     state.imageResults = previousResults
                     state.captureAliases = previousAliases
                     state.sectionCallPath = previousPath
-                    state.activeSections = previousActive
-                    state.stepOutcomes.putAll(previousOutcomes)
-                    section.stepIds.forEach(state.jumpVisits::remove)
-                    state.jumpVisits.putAll(previousJumps)
+                    state.activeSections.remove(step.sectionId)
+                    for (i in stepIds.indices) {
+                        state.stepOutcomes[stepIds[i]] = previousOutcomes[i]
+                    }
+                    if (state.jumpVisits.isNotEmpty() && stepIds.isNotEmpty()) {
+                        for (i in stepIds.indices) {
+                            state.jumpVisits.remove(stepIds[i])
+                        }
+                    }
+                    val savedJumpIds = previousJumpIds
+                    val savedJumpCounts = previousJumpCounts
+                    if (savedJumpIds != null && savedJumpCounts != null) {
+                        for (i in savedJumpIds.indices) {
+                            state.jumpVisits[savedJumpIds[i]] = savedJumpCounts[i]
+                        }
+                    }
                     state.currentStepId = step.id
-                    state.currentPath = "/steps/${step.id}"
                 }
             }
         }
 
         is ExecutionStep.FindImage -> {
-            state.imageResults.remove(step.name.value)
+            state.imageResults?.remove(step.name.value)
             val viewport = currentViewportOrAbort(state)
             val foreground = state.driver.currentForegroundPackage()
             val positionEpoch = state.positionEpoch
@@ -251,14 +333,14 @@ class WorkflowRunner {
             ensureBoundary(state)
             check(currentViewportOrAbort(state) == viewport && state.driver.currentForegroundPackage() == foreground) { "The screen changed during image search. Find the image again." }
             require(observation.matchScore != null && (!observation.result || observation.matchedArea != null)) { "Image search returned an incomplete result" }
-            state.imageResults[step.name.value] = SavedImageResult(observation.copy(matchedArea = observation.matchedArea.takeIf { observation.result }), viewport, foreground, step.condition.capturedBackground == null, positionEpoch)
+            state.mutableImageResults()[step.name.value] = SavedImageResult(observation.copy(matchedArea = observation.matchedArea.takeIf { observation.result }), viewport, foreground, step.condition.capturedBackground == null, positionEpoch)
             state.emit(RunEvent.ConditionEvaluated(state.nowMs(), step.id, "${step.id}/condition", observation.result, observation.matchScore, step.condition.matchThreshold, matchedArea = observation.matchedArea.takeIf { observation.result }, sectionCallId = state.sectionCallId, sectionCallPath = state.sectionCallPath))
-            StepExecution(StepOutcome.COMPLETED)
+            COMPLETED_EXECUTION
         }
 
         is ExecutionStep.CaptureImage -> {
             state.driver.captureImage(state.captureAliases[step.name] ?: step.name, step.region)
-            StepExecution(StepOutcome.COMPLETED)
+            COMPLETED_EXECUTION
         }
 
         is ExecutionStep.TapPoint -> {
@@ -267,7 +349,7 @@ class WorkflowRunner {
                 map = { viewport -> resolvePoint(step.point, step.imagePosition, viewport, state) },
                 dispatch = { point -> state.driver.tap(point) },
             )
-            StepExecution(StepOutcome.COMPLETED, details = step.imagePosition?.let { StepCompletionDetails.GestureResult(point) })
+            if (step.imagePosition == null) COMPLETED_EXECUTION else StepExecution(StepOutcome.COMPLETED, details = StepCompletionDetails.GestureResult(point))
         }
 
         is ExecutionStep.TapRegion -> {
@@ -276,7 +358,7 @@ class WorkflowRunner {
                 map = { viewport -> ViewportMapper.map(step.resolvedPoint, viewport) },
                 dispatch = { point -> state.driver.tap(point) },
             )
-            StepExecution(StepOutcome.COMPLETED)
+            COMPLETED_EXECUTION
         }
 
         is ExecutionStep.LongPress -> {
@@ -286,7 +368,11 @@ class WorkflowRunner {
                 map = { viewport -> resolvePoint(step.point, step.imagePosition, viewport, state) },
                 dispatch = { point -> state.driver.longPress(point, duration) },
             )
-            StepExecution(StepOutcome.COMPLETED, details = if (step.imagePosition != null || step.durationVariable != null) StepCompletionDetails.GestureResult(point, duration) else null)
+            if (step.imagePosition != null || step.durationVariable != null) {
+                StepExecution(StepOutcome.COMPLETED, details = StepCompletionDetails.GestureResult(point, duration))
+            } else {
+                COMPLETED_EXECUTION
+            }
         }
 
         is ExecutionStep.SwipePath -> {
@@ -295,7 +381,7 @@ class WorkflowRunner {
                 map = { viewport -> ViewportMapper.map(step.points, viewport) },
                 dispatch = { points -> state.driver.swipePath(points, step.durationMs.value) },
             )
-            StepExecution(StepOutcome.COMPLETED)
+            COMPLETED_EXECUTION
         }
 
         is ExecutionStep.Wait -> {
@@ -306,12 +392,12 @@ class WorkflowRunner {
             } else {
                 sleepWithControls(duration, state)
             }
-            StepExecution(StepOutcome.COMPLETED, details = variable?.let { StepCompletionDetails.WaitDuration(duration) })
+            if (variable == null) COMPLETED_EXECUTION else StepExecution(StepOutcome.COMPLETED, details = StepCompletionDetails.WaitDuration(duration))
         }
 
-        is ExecutionStep.StageBoundary -> StepExecution(StepOutcome.COMPLETED)
+        is ExecutionStep.StageBoundary -> COMPLETED_EXECUTION
 
-        is ExecutionStep.Jump -> StepExecution(StepOutcome.COMPLETED)
+        is ExecutionStep.Jump -> COMPLETED_EXECUTION
 
         is ExecutionStep.WaitUntil -> {
             awaitCondition(
@@ -322,7 +408,7 @@ class WorkflowRunner {
                 path = "${step.id}/condition",
                 state = state,
             )
-            StepExecution(StepOutcome.COMPLETED)
+            COMPLETED_EXECUTION
         }
 
         is ExecutionStep.IfElse -> {
@@ -367,14 +453,14 @@ class WorkflowRunner {
             state.driver.launchApp(step.packageName)
             awaitForeground(step.packageName, step.foregroundTimeoutMs.value, state)
             state.startupHandoffPending = false
-            StepExecution(StepOutcome.COMPLETED)
+            COMPLETED_EXECUTION
         }
 
-        is ExecutionStep.BreakLoop -> StepExecution(StepOutcome.COMPLETED, control = ControlExit.BREAK_LOOP)
+        is ExecutionStep.BreakLoop -> BREAK_LOOP_EXECUTION
 
-        is ExecutionStep.ContinueLoop -> StepExecution(StepOutcome.COMPLETED, control = ControlExit.CONTINUE_LOOP)
+        is ExecutionStep.ContinueLoop -> CONTINUE_LOOP_EXECUTION
 
-        is ExecutionStep.ReturnSection -> StepExecution(StepOutcome.COMPLETED, control = ControlExit.RETURN_SECTION)
+        is ExecutionStep.ReturnSection -> RETURN_SECTION_EXECUTION
 
         is ExecutionStep.Stop -> StepExecution(
             outcome = StepOutcome.STOPPED,
@@ -390,7 +476,7 @@ class WorkflowRunner {
             val value = step.calculation?.let { calculation ->
                 val left = (source as? NumberValue)?.value ?: invalidVariableValue("Calculations require number values", state)
                 val right = (resolveOperand(calculation.operand, state) as? NumberValue)?.value ?: invalidVariableValue("Calculations require number values", state)
-                if (right == 0.0 && calculation.operator in setOf(ArithmeticOperator.DIVIDE, ArithmeticOperator.REMAINDER)) {
+                if (right == 0.0 && (calculation.operator == ArithmeticOperator.DIVIDE || calculation.operator == ArithmeticOperator.REMAINDER)) {
                     invalidVariableValue("Cannot divide ${step.name.value} by zero", state)
                 }
                 val result = when (calculation.operator) {
@@ -539,7 +625,7 @@ class WorkflowRunner {
 
     private fun resolveOperand(operand: Operand, state: RunState) = when (operand) {
         is ImageResultOperand -> {
-            val result = state.imageResults[operand.name.value]?.observation ?: invalidVariableValue("Run Find image for ${operand.name.value} first", state)
+            val result = state.imageResults?.get(operand.name.value)?.observation ?: invalidVariableValue("Run Find image for ${operand.name.value} first", state)
             if (operand.field == ImageResultField.FOUND) com.veyarc.model.BooleanValue(result.result) else NumberValue(requireNotNull(result.matchScore))
         }
 
@@ -565,7 +651,7 @@ class WorkflowRunner {
 
     private fun resolvePoint(fixed: com.veyarc.model.NormalizedCoordinate, binding: com.veyarc.model.ImagePositionBinding?, viewport: ActiveViewport, state: RunState): DisplayCoordinate {
         if (binding == null) return ViewportMapper.map(fixed, viewport)
-        val saved = state.imageResults[binding.name.value] ?: invalidVariableValue("Run Find image for ${binding.name.value} before using its position", state)
+        val saved = state.imageResults?.get(binding.name.value) ?: invalidVariableValue("Run Find image for ${binding.name.value} before using its position", state)
         val area = saved.observation.matchedArea?.takeIf { saved.observation.result }
             ?: invalidVariableValue("${binding.name.value} was not found. Find it again before using its position.", state)
         if (!saved.liveScreen) invalidVariableValue("A captured background result cannot control a tap. Find ${binding.name.value} on the current screen.", state)
@@ -775,12 +861,13 @@ class WorkflowRunner {
         failure: RunFailure?,
         stopReason: StopReason?,
     ): WorkflowRunResult {
-        state.emit(RunEvent.Finished(state.nowMs(), outcome, failure, stopReason))
+        val finished = RunEvent.Finished(state.nowMs(), outcome, failure, stopReason)
+        state.emit(finished)
         return WorkflowRunResult(
             outcome = outcome,
-            events = immutableRuntimeList(state.events),
+            events = state.events?.let(::immutableRuntimeList) ?: listOf(finished),
             stepOutcomes = immutableRuntimeMap(state.stepOutcomes),
-            variables = immutableRuntimeMap(state.variables),
+            variables = state.variables.toSnapshotMap(),
             failure = failure,
             stopReason = stopReason,
         )
@@ -789,6 +876,40 @@ class WorkflowRunner {
     private fun deadline(startMs: Long, durationMs: Long): Long = if (durationMs > Long.MAX_VALUE - startMs) Long.MAX_VALUE else startMs + durationMs
 
     private data class SavedImageResult(val observation: ConditionObservation, val viewport: ActiveViewport, val foreground: PackageName?, val liveScreen: Boolean, val positionEpoch: Long)
+
+    private class ScopedVariables(
+        private val defaults: Map<String, ScalarValue>,
+        initialCapacity: Int = 0,
+    ) {
+        private var overrides: HashMap<String, ScalarValue>? =
+            if (initialCapacity > 0) HashMap(initialCapacity) else null
+
+        operator fun get(name: String): ScalarValue? {
+            val map = overrides
+            if (map != null) {
+                val value = map[name]
+                if (value != null) return value
+            }
+            return defaults[name]
+        }
+
+        fun getValue(name: String): ScalarValue = get(name) ?: throw NoSuchElementException("Key $name is missing in the map.")
+
+        fun put(name: String, value: ScalarValue): ScalarValue? {
+            val map = overrides ?: HashMap<String, ScalarValue>().also { overrides = it }
+            val previous = map.put(name, value)
+            return previous ?: defaults[name]
+        }
+
+        fun toSnapshotMap(): Map<String, ScalarValue> {
+            val map = overrides
+            if (map.isNullOrEmpty()) return defaults
+            val merged = LinkedHashMap<String, ScalarValue>(defaults.size * 2)
+            merged.putAll(defaults)
+            merged.putAll(map)
+            return Collections.unmodifiableMap(merged)
+        }
+    }
 
     private class RunState(
         val plan: ExecutionPlan,
@@ -799,28 +920,49 @@ class WorkflowRunner {
         val eventSink: (RunEvent) -> Unit,
         val startupPackage: PackageName?,
         val startedAtMs: Long,
+        retainEvents: Boolean,
     ) {
-        val events = mutableListOf<RunEvent>()
-        val stepOutcomes = (collectStepIds(plan.steps) + plan.sections.values.flatMap { it.stepIds }).associateWith { StepOutcome.NOT_EXECUTED }.toMutableMap()
-        val variables = LinkedHashMap(plan.variables.mapValues { it.value.initialValue })
+        val events: MutableList<RunEvent>? = if (retainEvents) mutableListOf() else null
+        val stepOutcomes: MutableMap<String, StepOutcome> = LinkedHashMap<String, StepOutcome>().apply {
+            populateStepOutcomes(plan.steps, this)
+            plan.sections.values.forEach { section ->
+                section.stepIds.forEach { put(it, StepOutcome.NOT_EXECUTED) }
+            }
+        }
+        var variables: ScopedVariables = ScopedVariables(plan.initialVariables)
         val jumpVisits = mutableMapOf<String, Int>()
-        var imageResults = mutableMapOf<String, SavedImageResult>()
+        var imageResults: MutableMap<String, SavedImageResult>? = null
         var sectionCallPath: List<String> = emptyList()
         val sectionCallId: String? get() = sectionCallPath.lastOrNull()
-        var activeSections: Set<String> = emptySet()
+        val activeSections = HashSet<String>()
         var captureAliases: Map<VariableName, VariableName> = emptyMap()
+        private var stepIndexMaps: IdentityHashMap<List<ExecutionStep>, Map<String, Int>>? = null
         fun visibleError(message: String): String = captureAliases.entries.fold(message) { text, (original, alias) -> text.replace(alias.value, original.value) }
         var positionEpoch = 0L
         var currentStepId: String? = null
-        var currentPath: String = "/"
+        val currentPath: String get() = currentStepId?.let { "/steps/$it" } ?: "/"
         var startupHandoffPending: Boolean = startupPackage != null && plan.steps.firstOrNull() is ExecutionStep.LaunchApp
         var pauseEventPublished = false
         var initialRotationQuarterTurns: Int? = null
 
         fun nowMs(): Long = clock.nowMs()
 
+        fun mutableImageResults(): MutableMap<String, SavedImageResult> = imageResults ?: HashMap<String, SavedImageResult>().also { imageResults = it }
+
+        fun stepIndexOf(steps: List<ExecutionStep>, targetId: String): Int {
+            val cache = stepIndexMaps ?: IdentityHashMap<List<ExecutionStep>, Map<String, Int>>().also { stepIndexMaps = it }
+            val indexMap = cache.getOrPut(steps) {
+                HashMap<String, Int>(steps.size * 2).apply {
+                    for (i in steps.indices) {
+                        putIfAbsent(steps[i].id, i)
+                    }
+                }
+            }
+            return indexMap[targetId] ?: -1
+        }
+
         fun emit(event: RunEvent) {
-            events += event
+            events?.add(event)
             runCatching { eventSink(event) }
         }
     }
@@ -851,19 +993,38 @@ class WorkflowRunner {
     private companion object {
         const val FOREGROUND_POLL_INTERVAL_MS = 50L
         const val PAUSE_POLL_INTERVAL_MS = 50L
+        val COMPLETED_EXECUTION = StepExecution(StepOutcome.COMPLETED)
+        val BREAK_LOOP_EXECUTION = StepExecution(StepOutcome.COMPLETED, control = ControlExit.BREAK_LOOP)
+        val CONTINUE_LOOP_EXECUTION = StepExecution(StepOutcome.COMPLETED, control = ControlExit.CONTINUE_LOOP)
+        val RETURN_SECTION_EXECUTION = StepExecution(StepOutcome.COMPLETED, control = ControlExit.RETURN_SECTION)
+        val EMPTY_OUTCOMES = emptyArray<StepOutcome>()
 
-        fun collectStepIds(steps: List<ExecutionStep>): List<String> = buildList {
-            steps.forEach { step ->
-                if (step !is ExecutionStep.StageBoundary) add(step.id)
+        fun hasUniqueValues(values: Map<String, String>): Boolean {
+            val size = values.size
+            if (size <= 1) return true
+            if (size == 2) {
+                val iterator = values.values.iterator()
+                return iterator.next() != iterator.next()
+            }
+            val seen = HashSet<String>(size * 2)
+            for (value in values.values) {
+                if (!seen.add(value)) return false
+            }
+            return true
+        }
+
+        fun populateStepOutcomes(steps: List<ExecutionStep>, out: MutableMap<String, StepOutcome>) {
+            for (step in steps) {
+                if (step !is ExecutionStep.StageBoundary) out[step.id] = StepOutcome.NOT_EXECUTED
                 when (step) {
                     is ExecutionStep.IfElse -> {
-                        addAll(collectStepIds(step.thenSteps))
-                        addAll(collectStepIds(step.elseSteps))
+                        populateStepOutcomes(step.thenSteps, out)
+                        populateStepOutcomes(step.elseSteps, out)
                     }
 
-                    is ExecutionStep.Repeat -> addAll(collectStepIds(step.bodySteps))
+                    is ExecutionStep.Repeat -> populateStepOutcomes(step.bodySteps, out)
 
-                    is ExecutionStep.While -> addAll(collectStepIds(step.bodySteps))
+                    is ExecutionStep.While -> populateStepOutcomes(step.bodySteps, out)
 
                     else -> Unit
                 }

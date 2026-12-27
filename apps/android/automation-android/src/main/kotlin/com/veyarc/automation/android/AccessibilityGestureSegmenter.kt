@@ -21,70 +21,91 @@ internal object AccessibilityGestureSegmenter {
             return listOf(AccessibilityGestureSegment(points, durationMillis))
         }
 
-        val segmentDurations = buildList {
-            var remainingMillis = durationMillis
-            while (remainingMillis > 0L) {
-                val segmentDuration = minOf(maximumSegmentDurationMillis, remainingMillis)
-                add(segmentDuration)
-                remainingMillis -= segmentDuration
-            }
-        }
-        val cumulativeDistances = cumulativeDistances(points)
-        val totalDistance = cumulativeDistances.last()
-        val boundaryTimes = buildList {
-            add(0L)
-            segmentDurations.runningFold(0L, Long::plus).drop(1).forEach(::add)
-        }
-        val boundaryDistances = boundaryTimes.map { elapsedMillis ->
-            if (totalDistance == 0f) 0f else totalDistance * elapsedMillis.toFloat() / durationMillis.toFloat()
-        }
-        val boundaryPoints = boundaryDistances.map { distance ->
-            pointAtDistance(points, cumulativeDistances, distance)
-        }
-
-        return segmentDurations.indices.map { index ->
-            val startDistance = boundaryDistances[index]
-            val endDistance = boundaryDistances[index + 1]
-            val segmentPoints = buildList {
-                add(boundaryPoints[index])
-                points.indices.drop(1).dropLast(1).forEach { pointIndex ->
-                    val distance = cumulativeDistances[pointIndex]
-                    if (distance > startDistance && distance < endDistance) add(points[pointIndex])
-                }
-                val endPoint = boundaryPoints[index + 1]
-                if (last() != endPoint) add(endPoint)
-            }
-            AccessibilityGestureSegment(segmentPoints, segmentDurations[index])
-        }
-    }
-
-    private fun cumulativeDistances(points: List<ScreenPoint>): List<Float> = buildList {
+        val pointCount = points.size
+        val cumulativeDistances = FloatArray(pointCount)
         var distance = 0f
-        add(distance)
-        points.zipWithNext().forEach { (start, end) ->
+        for (i in 1 until pointCount) {
+            val start = points[i - 1]
+            val end = points[i]
             distance += hypot(end.x - start.x, end.y - start.y)
-            add(distance)
+            cumulativeDistances[i] = distance
         }
-    }
+        val totalDistance = cumulativeDistances[pointCount - 1]
+        val segmentCount = ((durationMillis - 1L) / maximumSegmentDurationMillis + 1L).toInt()
+        val segments = ArrayList<AccessibilityGestureSegment>(segmentCount)
+        val durationFloat = durationMillis.toFloat()
+        val firstPoint = points[0]
+        val lastPoint = points[pointCount - 1]
+        val lastInteriorIndex = pointCount - 1
 
-    private fun pointAtDistance(
-        points: List<ScreenPoint>,
-        cumulativeDistances: List<Float>,
-        requestedDistance: Float,
-    ): ScreenPoint {
-        if (requestedDistance <= 0f || points.size == 1) return points.first()
-        val totalDistance = cumulativeDistances.last()
-        if (requestedDistance >= totalDistance) return points.last()
-        val endIndex = cumulativeDistances.indexOfFirst { it >= requestedDistance }.coerceAtLeast(1)
-        val startDistance = cumulativeDistances[endIndex - 1]
-        val endDistance = cumulativeDistances[endIndex]
-        if (endDistance <= startDistance) return points[endIndex]
-        val fraction = (requestedDistance - startDistance) / (endDistance - startDistance)
-        val start = points[endIndex - 1]
-        val end = points[endIndex]
-        return ScreenPoint(
-            x = start.x + (end.x - start.x) * fraction,
-            y = start.y + (end.y - start.y) * fraction,
-        )
+        var remainingMillis = durationMillis
+        var elapsedMillis = 0L
+        var prevDistance = 0f
+        var prevPoint = firstPoint
+        var interpCursor = 1
+        var interiorCursor = 1
+
+        for (segmentIndex in 0 until segmentCount) {
+            val segmentDuration = minOf(maximumSegmentDurationMillis, remainingMillis)
+            remainingMillis -= segmentDuration
+            elapsedMillis += segmentDuration
+
+            val endDistance = if (totalDistance == 0f) 0f else totalDistance * elapsedMillis.toFloat() / durationFloat
+            val endPoint = when {
+                endDistance <= 0f || pointCount == 1 -> firstPoint
+
+                endDistance >= totalDistance -> lastPoint
+
+                else -> {
+                    while (interpCursor < lastInteriorIndex && cumulativeDistances[interpCursor] < endDistance) {
+                        interpCursor++
+                    }
+                    val startDist = cumulativeDistances[interpCursor - 1]
+                    val endDist = cumulativeDistances[interpCursor]
+                    if (endDist <= startDist) {
+                        points[interpCursor]
+                    } else {
+                        val fraction = (endDistance - startDist) / (endDist - startDist)
+                        val start = points[interpCursor - 1]
+                        val end = points[interpCursor]
+                        ScreenPoint(
+                            x = start.x + (end.x - start.x) * fraction,
+                            y = start.y + (end.y - start.y) * fraction,
+                        )
+                    }
+                }
+            }
+
+            while (interiorCursor < lastInteriorIndex && cumulativeDistances[interiorCursor] <= prevDistance) {
+                interiorCursor++
+            }
+            val segmentPoints = if (interiorCursor >= lastInteriorIndex || cumulativeDistances[interiorCursor] >= endDistance) {
+                if (prevPoint == endPoint) {
+                    listOf(prevPoint)
+                } else {
+                    ArrayList<ScreenPoint>(2).apply {
+                        add(prevPoint)
+                        add(endPoint)
+                    }
+                }
+            } else {
+                val list = ArrayList<ScreenPoint>(4)
+                list.add(prevPoint)
+                while (interiorCursor < lastInteriorIndex && cumulativeDistances[interiorCursor] < endDistance) {
+                    list.add(points[interiorCursor])
+                    interiorCursor++
+                }
+                if (list[list.lastIndex] != endPoint) {
+                    list.add(endPoint)
+                }
+                list
+            }
+
+            segments.add(AccessibilityGestureSegment(segmentPoints, segmentDuration))
+            prevDistance = endDistance
+            prevPoint = endPoint
+        }
+
+        return segments
     }
 }
