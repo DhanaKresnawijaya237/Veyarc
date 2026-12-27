@@ -446,9 +446,9 @@ class CoordinateRawTraceReplayController(
 
     private fun onReplaySnapshot(snapshot: ShizukuInputReplaySnapshot) {
         if (!requestStarted) return
-        RawReplayForegroundService.updatePaused(appContext, snapshot.paused)
         when {
             snapshot.running -> {
+                RawReplayForegroundService.updatePaused(appContext, snapshot.paused)
                 if (snapshot.paused) {
                     ReplayFloatingController.showPaused(floatingControllerActions)
                 } else if (!ReplayFloatingController.showReplay()) {

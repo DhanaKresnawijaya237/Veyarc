@@ -828,7 +828,7 @@ class CoordinateRecordingController(
             frameCount = frameCount,
         )
         ReplayFloatingController.setRecordingState(ControlCenterRecordingState.PAUSED)
-        RecordingForegroundService.update(appContext, "Recording paused")
+        RecordingForegroundService.update(appContext, "Recording paused", refreshTile = true)
         if (!source.stop()) enqueue { completePause() }
     }
 
@@ -973,7 +973,7 @@ class CoordinateRecordingController(
         sourceError = null
         _state.value = CoordinateRecordingState.Arming(elapsedMillis = elapsed)
         ReplayFloatingController.setRecordingState(ControlCenterRecordingState.RECORDING)
-        RecordingForegroundService.update(appContext, "Recording resumed")
+        RecordingForegroundService.update(appContext, "Recording resumed", refreshTile = true)
         emergencyControlDeadline = SystemClock.elapsedRealtime() + EMERGENCY_CONTROL_READY_TIMEOUT_MILLIS
         mainHandler.post(startSourceWhenEmergencyReadyRunnable)
     }
@@ -1074,7 +1074,7 @@ class CoordinateRecordingController(
             frameCount = frameCount,
         )
         ReplayFloatingController.setRecordingState(ControlCenterRecordingState.PAUSED)
-        RecordingForegroundService.update(appContext, "Recording paused")
+        RecordingForegroundService.update(appContext, "Recording paused", refreshTile = true)
         pauseRequested = false
         prepareSegment()
     }
@@ -1153,7 +1153,7 @@ class CoordinateRecordingController(
             return
         }
         if (startingTouch) {
-            pendingTouchLines = ArrayList(PENDING_TOUCH_FRAME_LIMIT)
+            pendingTouchLines = ArrayList(INITIAL_PENDING_TOUCH_CAPACITY)
             pendingTouchSawControlSurface = false
             if (controllerControlSurface) {
                 ignoredTouchActive = true
@@ -1232,9 +1232,9 @@ class CoordinateRecordingController(
     /** Writes a completed, non-control touch and any foreground transitions observed during it. */
     private fun appendPendingTouch(lines: List<RecordingJournalLine>) {
         try {
-            lines.forEach { line ->
-                journal?.append(line)
-                if (line is RecordingJournalLine.Touch) frameCount += 1L
+            if (lines.isNotEmpty()) {
+                journal?.appendBatch(lines)
+                frameCount += lines.count { it is RecordingJournalLine.Touch }.toLong()
             }
             updateRecordingFrameState()
         } catch (error: Throwable) {
@@ -1245,9 +1245,12 @@ class CoordinateRecordingController(
     /** Preserves metadata but never persists touch frames from a control-surface gesture. */
     private fun appendForegroundTransitions(lines: List<RecordingJournalLine>) {
         try {
-            lines.filterIsInstance<RecordingJournalLine.ForegroundPackage>().forEach {
-                if (isControlSurface(it.packageName)) excludedControlTransitions += it.elapsedMillis
-                journal?.append(it)
+            val transitions = lines.filterIsInstance<RecordingJournalLine.ForegroundPackage>()
+            if (transitions.isNotEmpty()) {
+                journal?.appendBatch(transitions)
+                transitions.forEach {
+                    if (isControlSurface(it.packageName)) excludedControlTransitions += it.elapsedMillis
+                }
             }
         } catch (error: Throwable) {
             failSession("Recording could not append a foreground transition safely: ${error.message ?: error.javaClass.simpleName}")
@@ -1536,10 +1539,14 @@ class CoordinateRecordingController(
         } else {
             lines
         }
-        retainedLines.forEach { line ->
-            if (sawControlSurface && line is RecordingJournalLine.ForegroundPackage && isControlSurface(line.packageName)) excludedControlTransitions += line.elapsedMillis
-            journal?.append(line)
-            if (line is RecordingJournalLine.Touch) frameCount += 1L
+        if (retainedLines.isNotEmpty()) {
+            journal?.appendBatch(retainedLines)
+            retainedLines.forEach { line ->
+                if (sawControlSurface && line is RecordingJournalLine.ForegroundPackage && isControlSurface(line.packageName)) {
+                    excludedControlTransitions += line.elapsedMillis
+                }
+                if (line is RecordingJournalLine.Touch) frameCount += 1L
+            }
         }
     }
 
@@ -1588,6 +1595,7 @@ class CoordinateRecordingController(
         const val EMERGENCY_CONTROL_READY_POLL_MILLIS = 50L
         const val EMERGENCY_CONTROL_READY_TIMEOUT_MILLIS = 2_000L
         const val STOP_FALLBACK_DELAY_MILLIS = 1_500L
+        const val INITIAL_PENDING_TOUCH_CAPACITY = 64
         const val PENDING_TOUCH_FRAME_LIMIT = 16_384
     }
 }
