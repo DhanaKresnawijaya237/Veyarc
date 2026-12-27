@@ -25,7 +25,13 @@ data class AssistantTokenUsage(
     }
 }
 
-@Entity(tableName = "assistant_usage", indices = [Index(value = ["providerId", "modelId"])])
+@Entity(
+    tableName = "assistant_usage",
+    indices = [
+        Index(value = ["providerId", "modelId"]),
+        Index(value = ["atMs"]),
+    ],
+)
 internal data class AssistantUsageEntity(
     @PrimaryKey val requestId: String,
     val providerId: String,
@@ -93,18 +99,75 @@ internal interface AssistantUsageDao {
     }
 }
 
+data class AssistantUsageEntry(
+    val requestId: String,
+    val providerId: String,
+    val providerName: String,
+    val modelId: String,
+    val modelName: String,
+    val atMs: Long,
+    val usage: AssistantTokenUsage?,
+)
+
 /** Completed replies only, independent of chat deletion; no prompts, API keys or attachments. */
-class AssistantUsageRepository internal constructor(private val database: VeyarcDatabase) {
-    constructor(context: Context) : this(VeyarcDatabase.create(context))
+class AssistantUsageRepository internal constructor(
+    private val database: VeyarcDatabase,
+    private val ownsDatabase: Boolean = true,
+) {
+    constructor(context: Context) : this(VeyarcDatabase.shared(context), ownsDatabase = false)
+
+    @Volatile
+    private var closed = false
+    private val db: VeyarcDatabase
+        get() {
+            check(!closed) { "Assistant usage repository is closed" }
+            return database
+        }
 
     fun record(requestId: String, providerId: String, providerName: String, modelId: String, modelName: String, atMs: Long, usage: AssistantTokenUsage?) {
-        usage?.validate()
-        require(requestId.isNotBlank() && requestId.length <= 128 && providerId.isNotBlank() && modelId.isNotBlank())
-        database.assistantUsageDao().insert(listOf(AssistantUsageEntity(requestId, providerId, providerName, modelId, modelName, atMs, usage?.input, usage?.output, usage?.cached, usage?.cacheWrite, usage?.reasoning)))
+        val entity = toEntity(AssistantUsageEntry(requestId, providerId, providerName, modelId, modelName, atMs, usage))
+        db.assistantUsageDao().insert(listOf(entity))
     }
 
-    fun summaries(): List<AssistantUsageSummary> = database.assistantUsageDao().summaries()
-    fun observe(): Flow<List<AssistantUsageSummary>> = database.assistantUsageDao().observe()
-    fun observeDaily(sinceMs: Long): Flow<List<AssistantUsageSummary>> = database.assistantUsageDao().observeDaily(sinceMs)
-    fun close() = database.close()
+    fun recordAll(entries: List<AssistantUsageEntry>) {
+        if (entries.isEmpty()) return
+        val entities = entries.map(::toEntity)
+        val database = db
+        database.runInTransaction {
+            val dao = database.assistantUsageDao()
+            entities.chunked(BATCH_SIZE).forEach(dao::insert)
+        }
+    }
+
+    fun summaries(): List<AssistantUsageSummary> = db.assistantUsageDao().summaries()
+    fun observe(): Flow<List<AssistantUsageSummary>> = db.assistantUsageDao().observe()
+    fun observeDaily(sinceMs: Long): Flow<List<AssistantUsageSummary>> = db.assistantUsageDao().observeDaily(sinceMs)
+    fun close() {
+        if (!closed) {
+            closed = true
+            if (ownsDatabase) database.close()
+        }
+    }
+
+    private fun toEntity(entry: AssistantUsageEntry): AssistantUsageEntity {
+        entry.usage?.validate()
+        require(entry.requestId.isNotBlank() && entry.requestId.length <= 128 && entry.providerId.isNotBlank() && entry.modelId.isNotBlank())
+        return AssistantUsageEntity(
+            entry.requestId,
+            entry.providerId,
+            entry.providerName,
+            entry.modelId,
+            entry.modelName,
+            entry.atMs,
+            entry.usage?.input,
+            entry.usage?.output,
+            entry.usage?.cached,
+            entry.usage?.cacheWrite,
+            entry.usage?.reasoning,
+        )
+    }
+
+    private companion object {
+        const val BATCH_SIZE = 500
+    }
 }

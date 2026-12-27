@@ -69,7 +69,7 @@ internal object OpenAIResponses {
             )
         }
         if (model.jsonOutput) put("text", buildJsonObject { put("format", buildJsonObject { put("type", "json_object") }) })
-    }.toString().toByteArray(Charsets.UTF_8)
+    }.let(AssistantClient::encodeJsonUtf8)
 
     fun decode(response: JsonObject, request: AssistantRequest, publishSummary: Boolean = true): ByteArray {
         validateHeader(response, request)
@@ -88,7 +88,7 @@ internal object OpenAIResponses {
             part as JsonObject
             require(part.string("type") == "output_text")
             val piece = part.string("text")
-            size += piece.toByteArray(Charsets.UTF_8).size
+            size += AssistantClient.utf8ByteLength(piece)
             if (size > AssistantResponseCodec.MAX_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
             text.append(piece)
         }
@@ -117,7 +117,7 @@ internal object OpenAIResponses {
                 part as JsonObject
                 require(part.string("type") == "summary_text")
                 val text = part.string("text")
-                size += text.toByteArray(Charsets.UTF_8).size + if (parts.isEmpty()) 0 else 2
+                size += AssistantClient.utf8ByteLength(text) + if (parts.isEmpty()) 0 else 2
                 if (size > AssistantClient.MAX_REASONING_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
                 parts.add(text)
             }
@@ -137,13 +137,14 @@ internal object OpenAIResponses {
 
     private fun validId(id: String) = id.isNotBlank() && id.length <= 256 && id.none(Char::isISOControl)
 
-    fun read(input: InputStream, request: AssistantRequest, cancellation: DeepSeekCancellation): ByteArray {
+    fun read(input: InputStream, request: AssistantRequest, cancellation: DeepSeekCancellation, onProgress: () -> Unit = {}): ByteArray {
         var responseId: String? = null
         var wireModel: String? = null
         var sequence = -1
         var messageId: String? = null
         var messageIndex = -1
         var textDone = false
+        var inProgressSeen = false
         val text = StringBuilder()
         var textBytes = 0
         val reply = AssistantReplyBuffer(request)
@@ -170,7 +171,7 @@ internal object OpenAIResponses {
         }
         try {
             return AssistantSse.read(input, cancellation, AssistantClient.MAX_RESPONSE_BYTES) { name, payload ->
-                val event = AssistantClient.parseObject(payload.toByteArray(Charsets.UTF_8))
+                val event = AssistantClient.parseObject(payload)
                 val type = event.string("type")
                 require(name == null || name == type)
                 val next = (event["sequence_number"] as JsonPrimitive).also { require(!it.isString) }.int
@@ -180,11 +181,16 @@ internal object OpenAIResponses {
                     "response.created" -> {
                         require(responseId == null)
                         checkResponse(event["response"] as JsonObject)
+                        onProgress()
                     }
 
                     "response.in_progress" -> {
                         require(responseId != null)
                         checkResponse(event["response"] as JsonObject)
+                        if (!inProgressSeen) {
+                            inProgressSeen = true
+                            onProgress()
+                        }
                     }
 
                     "response.output_item.added" -> {
@@ -206,23 +212,26 @@ internal object OpenAIResponses {
 
                             else -> error("Unsupported output")
                         }
+                        onProgress()
                     }
 
                     "response.content_part.added", "response.content_part.done" -> {
                         checkPart(event)
                         require((event["part"] as JsonObject).string("type") == "output_text")
+                        onProgress()
                     }
 
                     "response.output_text.delta" -> {
                         checkPart(event)
                         require(!textDone)
                         val piece = event.string("delta")
-                        textBytes += piece.toByteArray(Charsets.UTF_8).size
+                        textBytes += AssistantClient.utf8ByteLength(piece)
                         if (textBytes > AssistantResponseCodec.MAX_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
                         text.append(piece)
                         if (piece.isNotEmpty()) {
                             require(summaries.values.all { it.done })
                             thinking.finish()
+                            onProgress()
                         }
                         reply.append(piece)
                     }
@@ -231,6 +240,7 @@ internal object OpenAIResponses {
                         checkPart(event)
                         require(!textDone && event.string("text") == text.toString())
                         textDone = true
+                        onProgress()
                     }
 
                     "response.output_item.done" -> {
@@ -241,6 +251,7 @@ internal object OpenAIResponses {
                         } else {
                             require(reasoningItems[(event["output_index"] as JsonPrimitive).int] == item.string("id"))
                         }
+                        onProgress()
                     }
 
                     "response.reasoning_summary_part.added" -> {
@@ -253,22 +264,25 @@ internal object OpenAIResponses {
                             if (wantsSummary(request)) thinking.append("\n\n")
                         }
                         summaries[key] = SummaryPart()
+                        onProgress()
                     }
 
                     "response.reasoning_summary_text.delta" -> {
                         val part = summaries.getValue(summaryKey(event))
                         require(!part.done && text.isEmpty())
                         val piece = event.string("delta")
-                        summaryBytes += piece.toByteArray(Charsets.UTF_8).size
+                        summaryBytes += AssistantClient.utf8ByteLength(piece)
                         if (summaryBytes > AssistantClient.MAX_REASONING_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
                         part.text.append(piece)
                         if (wantsSummary(request)) thinking.append(piece)
+                        if (piece.isNotEmpty()) onProgress()
                     }
 
                     "response.reasoning_summary_text.done" -> {
                         val part = summaries.getValue(summaryKey(event))
                         require(!part.done && event.string("text") == part.text.toString())
                         part.done = true
+                        onProgress()
                     }
 
                     "response.reasoning_summary_part.done" -> {
@@ -276,6 +290,7 @@ internal object OpenAIResponses {
                         val final = event["part"] as JsonObject
                         require(part.done && final.string("type") == "summary_text" && final.string("text") == part.text.toString())
                         require(event["status"] == null || event["status"] == JsonNull)
+                        onProgress()
                     }
 
                     "response.completed" -> {
@@ -291,6 +306,7 @@ internal object OpenAIResponses {
                         require(summary(response) == summaries.values.joinToString("\n\n") { it.text.toString() })
                         thinking.finish()
                         reply.publish(force = true)
+                        onProgress()
                         return@read bytes
                     }
 

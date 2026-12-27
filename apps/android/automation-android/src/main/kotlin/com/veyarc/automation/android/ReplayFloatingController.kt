@@ -349,6 +349,9 @@ object ReplayFloatingController {
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var renderedMode: OverlayMode? = null
+    private var renderedService: AccessibilityService? = null
+    private var renderedReplayActions: ReplayControllerActions? = null
     private var expanded = false
     private var replayActive = false
     private var replayPaused = false
@@ -528,24 +531,45 @@ object ReplayFloatingController {
      * surface could not be created, so callers can refuse input before dispatch.
      */
     fun showReplay(): Boolean = runOnMainAndWait {
+        val activeService = service ?: return@runOnMainAndWait false
+        if (screenshotOwner != null) return@runOnMainAndWait false
+        if (!isEnabledForCurrentService()) {
+            removeOverlayOrMakePassThrough()
+            return@runOnMainAndWait false
+        }
+        val reusable =
+            replayActive &&
+                !replayPaused &&
+                !expanded &&
+                isCurrentOverlayReusable(activeService, OverlayMode.REPLAY)
         replayActive = true
         replayPaused = false
         replayStopRequested = false
         openAfterReplayStop = false
         expanded = false
-        showCurrentInternal()
+        if (reusable) true else showCurrentInternal()
     }
 
     /** Shows the controller after a replay has paused at a safe gesture boundary. */
     fun showPaused(actions: ReplayControllerActions) {
         runOnMain {
+            val activeService = service
+            val reusable =
+                activeService != null &&
+                    screenshotOwner == null &&
+                    isEnabledForCurrentService() &&
+                    !replayActive &&
+                    replayPaused &&
+                    isCurrentOverlayReusable(activeService, OverlayMode.REPLAY_PAUSED, actions)
             replayActive = false
             replayPaused = true
             replayStopRequested = false
             openAfterReplayStop = false
-            expanded = false
             replayActions = actions
-            showCurrentInternal()
+            if (!reusable) {
+                expanded = false
+                showCurrentInternal()
+            }
         }
     }
 
@@ -577,6 +601,29 @@ object ReplayFloatingController {
         return x.isFinite() && y.isFinite() &&
             x >= bounds.leftPx && x <= bounds.rightPx &&
             y >= bounds.topPx && y <= bounds.bottomPx
+    }
+
+    private fun currentOverlayMode(): OverlayMode = when {
+        replayActive -> OverlayMode.REPLAY
+        replayPaused -> OverlayMode.REPLAY_PAUSED
+        else -> OverlayMode.IDLE
+    }
+
+    private fun isCurrentOverlayReusable(
+        activeService: AccessibilityService,
+        requestedMode: OverlayMode,
+        expectedReplayActions: ReplayControllerActions? = null,
+    ): Boolean {
+        if (renderedMode != requestedMode) return false
+        if (renderedService !== activeService) return false
+        if (requestedMode == OverlayMode.REPLAY_PAUSED && renderedReplayActions !== expectedReplayActions) return false
+        if (windowManager == null || layoutParams == null) return false
+        val view = overlayView ?: return false
+        if (!view.isAttachedToWindow || view.visibility != View.VISIBLE) return false
+        val bounds = surfaceBounds ?: return false
+        val metrics = realDisplayMetrics(activeService) ?: return false
+        return bounds.displayWidthPx == metrics.widthPixels &&
+            bounds.displayHeightPx == metrics.heightPixels
     }
 
     private fun showCurrentInternal(): Boolean {
@@ -1143,6 +1190,9 @@ object ReplayFloatingController {
             windowManager = manager
             overlayView = view
             layoutParams = params
+            renderedMode = currentOverlayMode()
+            renderedService = activeService
+            renderedReplayActions = if (replayPaused) replayActions else null
             updateSurfaceGeometry(displayMetrics, view, measuredWidth, measuredHeight)
             if (expanded) {
                 view.animating = true
@@ -1153,6 +1203,9 @@ object ReplayFloatingController {
             true
         }.getOrElse {
             surfaceBounds = null
+            renderedMode = null
+            renderedService = null
+            renderedReplayActions = null
             false
         }
     }
@@ -1162,6 +1215,9 @@ object ReplayFloatingController {
             surfaceBounds = null
             windowManager = null
             layoutParams = null
+            renderedMode = null
+            renderedService = null
+            renderedReplayActions = null
             return true
         }
         (view as? ControllerRoot)?.positionAnimator?.cancel()
@@ -1172,6 +1228,9 @@ object ReplayFloatingController {
             overlayView = null
             layoutParams = null
             surfaceBounds = null
+            renderedMode = null
+            renderedService = null
+            renderedReplayActions = null
             return true
         }
         val removed = runCatching {
@@ -1183,6 +1242,9 @@ object ReplayFloatingController {
         windowManager = null
         layoutParams = null
         surfaceBounds = null
+        renderedMode = null
+        renderedService = null
+        renderedReplayActions = null
         return true
     }
 
@@ -1195,6 +1257,9 @@ object ReplayFloatingController {
         val view = overlayView
         if (removeOverlay() || view == null) return
         surfaceBounds = null
+        renderedMode = null
+        renderedService = null
+        renderedReplayActions = null
         val manager = windowManager
         val params = layoutParams
         if (manager != null && params != null) {
@@ -1379,6 +1444,12 @@ object ReplayFloatingController {
             return false
         }
         return result.get() == true
+    }
+
+    private enum class OverlayMode {
+        IDLE,
+        REPLAY,
+        REPLAY_PAUSED,
     }
 
     private data class ControlAction(

@@ -6,17 +6,19 @@ import okhttp3.Call
  * The request owner must invalidate its attempt token and cancel this handle; never reuse it. */
 class DeepSeekCancellation {
     private var call: Call? = null
-    private var cancelled = false
+
+    @Volatile private var cancelled = false
     private var used = false
     private var finished = false
 
     fun cancel() {
-        val active = synchronized(this) {
-            if (finished || cancelled) return
-            cancelled = true
-            call
-        }
-        active?.cancel()
+        markCancelled()?.cancel()
+    }
+
+    internal fun markCancelled(): Call? = synchronized(this) {
+        if (finished || cancelled) return null
+        cancelled = true
+        call
     }
 
     internal fun attach(value: Call, nextPage: Boolean = false) = synchronized(this) {
@@ -26,7 +28,7 @@ class DeepSeekCancellation {
         call = value
     }
 
-    internal fun checkActive() = synchronized(this) {
+    internal fun checkActive() {
         if (cancelled) throw DeepSeekException(DeepSeekFailure.CANCELLED)
     }
 

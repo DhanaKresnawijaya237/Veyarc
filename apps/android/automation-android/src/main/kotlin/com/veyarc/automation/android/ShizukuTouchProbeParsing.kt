@@ -154,41 +154,222 @@ data class ParsedEvdevEvent(
 
 /** Parses one labelled line from the fixed `getevent -lt <device>` stream. */
 object EvdevLineParser {
-    private val timestamp = Regex("\\[\\s*(\\d+)(?:\\.(\\d+))?\\]")
-    private val devicePath = Regex("(/dev/input/event\\d+)")
+    private const val DEVICE_PATH_PREFIX = "/dev/input/event"
+    private val POW10 = longArrayOf(1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L)
+    private val COMMON_EVENT_PATHS = Array(16) { "$DEVICE_PATH_PREFIX$it" }
 
     fun parse(line: String): ParsedEvdevEvent? {
         val eventStart = line.indexOf("EV_")
         if (eventStart < 0) return null
-        val tokens = line.substring(eventStart).trim().split(Regex("\\s+"))
-        if (tokens.size < 3) return null
-        val value = parseValue(tokens[2]) ?: return null
+        val len = line.length
+
+        var i = eventStart
+        while (i < len && !isAsciiWhitespace(line[i])) i++
+        val typeEnd = i
+
+        while (i < len && isAsciiWhitespace(line[i])) i++
+        if (i >= len) return null
+        val codeStart = i
+        while (i < len && !isAsciiWhitespace(line[i])) i++
+        val codeEnd = i
+
+        while (i < len && isAsciiWhitespace(line[i])) i++
+        if (i >= len) return null
+        val valueStart = i
+        while (i < len && !isAsciiWhitespace(line[i])) i++
+        val valueEnd = i
+
+        val value = parseValue(line, valueStart, valueEnd) ?: return null
         return ParsedEvdevEvent(
-            devicePath = devicePath.find(line)?.groupValues?.getOrNull(1),
-            timestampMicros = timestamp.find(line)?.let { match ->
-                val seconds = match.groupValues[1].toLongOrNull() ?: return@let null
-                val fraction = match.groupValues.getOrNull(2).orEmpty().padEnd(6, '0').take(6)
-                seconds * 1_000_000L + (fraction.toLongOrNull() ?: 0L)
-            },
-            type = tokens[0].uppercase(Locale.US),
-            code = tokens[1].uppercase(Locale.US),
+            devicePath = parseDevicePath(line),
+            timestampMicros = parseTimestampMicros(line),
+            type = internEvdevType(line, eventStart, typeEnd),
+            code = internEvdevCode(line, codeStart, codeEnd),
             value = value,
         )
     }
 
-    private fun parseValue(token: String): Long? {
-        when (token.uppercase(Locale.US)) {
-            "DOWN" -> return 1L
-            "UP" -> return 0L
-            "REPEAT" -> return 2L
+    private fun isAsciiWhitespace(ch: Char): Boolean = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\u000B' || ch == '\u000C'
+
+    private fun parseDevicePath(line: String): String? {
+        val len = line.length
+        var searchFrom = 0
+        while (searchFrom < len) {
+            val start = line.indexOf(DEVICE_PATH_PREFIX, searchFrom)
+            if (start < 0) return null
+            val digitsStart = start + DEVICE_PATH_PREFIX.length
+            var i = digitsStart
+            while (i < len && line[i] in '0'..'9') i++
+            val digitCount = i - digitsStart
+            if (digitCount > 0) {
+                if (digitCount == 1) {
+                    return COMMON_EVENT_PATHS[line[digitsStart] - '0']
+                }
+                if (digitCount == 2 && line[digitsStart] == '1' && line[digitsStart + 1] in '0'..'5') {
+                    return COMMON_EVENT_PATHS[10 + (line[digitsStart + 1] - '0')]
+                }
+                return line.substring(start, i)
+            }
+            searchFrom = digitsStart
         }
-        if (token.startsWith('-')) return token.toLongOrNull()
-        val unsigned = token.removePrefix("0X").removePrefix("0x").toLongOrNull(16) ?: return null
-        return if (unsigned > Int.MAX_VALUE && token.length <= 8) {
+        return null
+    }
+
+    private fun parseTimestampMicros(line: String): Long? {
+        val len = line.length
+        var searchFrom = 0
+        while (searchFrom < len) {
+            val open = line.indexOf('[', searchFrom)
+            if (open < 0) return null
+            var i = open + 1
+            while (i < len && isAsciiWhitespace(line[i])) i++
+            val secStart = i
+            var seconds = 0L
+            var secondsOverflow = false
+            while (i < len && line[i] in '0'..'9') {
+                val digit = line[i] - '0'
+                if (!secondsOverflow) {
+                    if (seconds > (Long.MAX_VALUE - digit) / 10L) {
+                        secondsOverflow = true
+                    } else {
+                        seconds = seconds * 10L + digit
+                    }
+                }
+                i++
+            }
+            if (i == secStart) {
+                searchFrom = open + 1
+                continue
+            }
+            var micros = 0L
+            if (i < len && line[i] == '.') {
+                i++
+                val fracStart = i
+                var fracDigits = 0
+                while (i < len && line[i] in '0'..'9') {
+                    if (fracDigits < 6) {
+                        micros = micros * 10L + (line[i] - '0')
+                        fracDigits++
+                    }
+                    i++
+                }
+                if (i == fracStart) {
+                    searchFrom = open + 1
+                    continue
+                }
+                if (fracDigits < 6) {
+                    micros *= POW10[6 - fracDigits]
+                }
+            }
+            if (i < len && line[i] == ']') {
+                return if (secondsOverflow) null else seconds * 1_000_000L + micros
+            }
+            searchFrom = open + 1
+        }
+        return null
+    }
+
+    private fun parseValue(line: String, start: Int, end: Int): Long? {
+        val tokenLen = end - start
+        if (tokenLen <= 0) return null
+        when (tokenLen) {
+            2 -> if (line.regionMatches(start, "UP", 0, 2, ignoreCase = true)) return 0L
+            4 -> if (line.regionMatches(start, "DOWN", 0, 4, ignoreCase = true)) return 1L
+            6 -> if (line.regionMatches(start, "REPEAT", 0, 6, ignoreCase = true)) return 2L
+        }
+        if (line[start] == '-') return parseNegativeDecimal(line, start, end)
+
+        var hexStart = start
+        if (tokenLen >= 2 && line[hexStart] == '0' && (line[hexStart + 1] == 'x' || line[hexStart + 1] == 'X')) {
+            hexStart += 2
+        }
+        if (hexStart >= end) return null
+        var unsigned = 0L
+        for (i in hexStart until end) {
+            val ch = line[i]
+            val digit = when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'a'..'f' -> ch - 'a' + 10
+                in 'A'..'F' -> ch - 'A' + 10
+                else -> return null
+            }
+            if (unsigned > (Long.MAX_VALUE ushr 4)) return null
+            unsigned = (unsigned shl 4) or digit.toLong()
+        }
+        return if (unsigned > Int.MAX_VALUE && tokenLen <= 8) {
             unsigned - 0x1_0000_0000L
         } else {
             unsigned
         }
+    }
+
+    private fun parseNegativeDecimal(line: String, start: Int, end: Int): Long? {
+        if (end - start < 2) return null
+        var result = 0L
+        val limit = Long.MIN_VALUE
+        val multMin = limit / 10L
+        for (i in (start + 1) until end) {
+            val digit = line[i] - '0'
+            if (digit !in 0..9) return null
+            if (result < multMin) return null
+            result *= 10L
+            if (result < limit + digit) return null
+            result -= digit
+        }
+        return result
+    }
+
+    private fun internEvdevType(line: String, start: Int, end: Int): String {
+        if (end - start == 6) {
+            if (line.regionMatches(start, "EV_ABS", 0, 6, ignoreCase = true)) return "EV_ABS"
+            if (line.regionMatches(start, "EV_SYN", 0, 6, ignoreCase = true)) return "EV_SYN"
+            if (line.regionMatches(start, "EV_KEY", 0, 6, ignoreCase = true)) return "EV_KEY"
+        }
+        return uppercaseToken(line, start, end)
+    }
+
+    private fun internEvdevCode(line: String, start: Int, end: Int): String {
+        when (end - start) {
+            5 -> {
+                if (line.regionMatches(start, "ABS_X", 0, 5, ignoreCase = true)) return "ABS_X"
+                if (line.regionMatches(start, "ABS_Y", 0, 5, ignoreCase = true)) return "ABS_Y"
+            }
+
+            9 -> if (line.regionMatches(start, "BTN_TOUCH", 0, 9, ignoreCase = true)) return "BTN_TOUCH"
+
+            10 -> if (line.regionMatches(start, "SYN_REPORT", 0, 10, ignoreCase = true)) return "SYN_REPORT"
+
+            11 -> if (line.regionMatches(start, "ABS_MT_SLOT", 0, 11, ignoreCase = true)) return "ABS_MT_SLOT"
+
+            13 -> if (line.regionMatches(start, "SYN_MT_REPORT", 0, 13, ignoreCase = true)) return "SYN_MT_REPORT"
+
+            15 -> if (line.regionMatches(start, "ABS_MT_PRESSURE", 0, 15, ignoreCase = true)) return "ABS_MT_PRESSURE"
+
+            17 -> {
+                if (line.regionMatches(start, "ABS_MT_POSITION_X", 0, 17, ignoreCase = true)) return "ABS_MT_POSITION_X"
+                if (line.regionMatches(start, "ABS_MT_POSITION_Y", 0, 17, ignoreCase = true)) return "ABS_MT_POSITION_Y"
+            }
+
+            18 -> {
+                if (line.regionMatches(start, "ABS_MT_TRACKING_ID", 0, 18, ignoreCase = true)) return "ABS_MT_TRACKING_ID"
+                if (line.regionMatches(start, "ABS_MT_TOUCH_MAJOR", 0, 18, ignoreCase = true)) return "ABS_MT_TOUCH_MAJOR"
+                if (line.regionMatches(start, "ABS_MT_WIDTH_MAJOR", 0, 18, ignoreCase = true)) return "ABS_MT_WIDTH_MAJOR"
+            }
+        }
+        return uppercaseToken(line, start, end)
+    }
+
+    private fun uppercaseToken(line: String, start: Int, end: Int): String {
+        var needsUppercase = false
+        for (i in start until end) {
+            val ch = line[i]
+            if (ch in 'a'..'z' || ch.code > 127) {
+                needsUppercase = true
+                break
+            }
+        }
+        val token = line.substring(start, end)
+        return if (needsUppercase) token.uppercase(Locale.US) else token
     }
 }
 
@@ -220,8 +401,10 @@ class EvdevTouchFrameParser(
 ) {
     private var active = false
     private var hasValidDown = false
-    private var currentX: Long? = null
-    private var currentY: Long? = null
+    private var hasCurrentX = false
+    private var currentX = 0L
+    private var hasCurrentY = false
+    private var currentY = 0L
     private var pendingXChanged = false
     private var pendingYChanged = false
     private var pendingDown = false
@@ -235,30 +418,38 @@ class EvdevTouchFrameParser(
     private var outOfRangeSampleCount = 0L
 
     fun accept(event: ParsedEvdevEvent): TouchFrameObservation? {
-        when (event.type to event.code) {
-            "EV_ABS" to "ABS_MT_POSITION_X", "EV_ABS" to "ABS_X" -> {
-                currentX = event.value
-                pendingXChanged = true
-                if (!isInRange(event.value, descriptor.minX, descriptor.maxX)) outOfRangeSampleCount++
-            }
+        when (event.type) {
+            "EV_ABS" -> when (event.code) {
+                "ABS_MT_POSITION_X", "ABS_X" -> {
+                    hasCurrentX = true
+                    currentX = event.value
+                    pendingXChanged = true
+                    if (!isInRange(event.value, descriptor.minX, descriptor.maxX)) outOfRangeSampleCount++
+                }
 
-            "EV_ABS" to "ABS_MT_POSITION_Y", "EV_ABS" to "ABS_Y" -> {
-                currentY = event.value
-                pendingYChanged = true
-                if (!isInRange(event.value, descriptor.minY, descriptor.maxY)) outOfRangeSampleCount++
-            }
+                "ABS_MT_POSITION_Y", "ABS_Y" -> {
+                    hasCurrentY = true
+                    currentY = event.value
+                    pendingYChanged = true
+                    if (!isInRange(event.value, descriptor.minY, descriptor.maxY)) outOfRangeSampleCount++
+                }
 
-            "EV_ABS" to "ABS_MT_TRACKING_ID" -> {
-                if (event.value < 0L) {
-                    pendingTrackingEnd = true
-                } else {
-                    pendingTrackingStart = true
+                "ABS_MT_TRACKING_ID" -> {
+                    if (event.value < 0L) {
+                        pendingTrackingEnd = true
+                    } else {
+                        pendingTrackingStart = true
+                    }
                 }
             }
 
-            "EV_KEY" to "BTN_TOUCH" -> if (event.value > 0L) pendingDown = true else pendingUp = true
+            "EV_KEY" -> if (event.code == "BTN_TOUCH") {
+                if (event.value > 0L) pendingDown = true else pendingUp = true
+            }
 
-            "EV_SYN" to "SYN_REPORT" -> return finishFrame(event.timestampMicros)
+            "EV_SYN" -> if (event.code == "SYN_REPORT") {
+                return finishFrame(event.timestampMicros)
+            }
         }
         return null
     }
@@ -283,7 +474,7 @@ class EvdevTouchFrameParser(
     )
 
     private fun finishFrame(timestampMicros: Long?): TouchFrameObservation? {
-        val hasPosition = currentX != null && currentY != null
+        val hasPosition = hasCurrentX && hasCurrentY
         val downSignal = pendingDown || pendingTrackingStart
         val upSignal = pendingUp || pendingTrackingEnd
         val observation = when {
@@ -333,7 +524,12 @@ class EvdevTouchFrameParser(
 
     private fun frame(kind: TouchFrameKind, timestampMicros: Long?): TouchFrameObservation {
         frameCount++
-        return TouchFrameObservation(kind, timestampMicros, currentX ?: 0L, currentY ?: 0L)
+        return TouchFrameObservation(
+            kind = kind,
+            timestampMicros = timestampMicros,
+            x = if (hasCurrentX) currentX else 0L,
+            y = if (hasCurrentY) currentY else 0L,
+        )
     }
 
     private fun malformed(): Nothing? {

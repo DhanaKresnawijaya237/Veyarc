@@ -13,9 +13,13 @@ import com.veyarc.model.WorkflowDocument
 import com.veyarc.model.WorkflowJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -314,6 +318,7 @@ class AssistantPreviewState(
         private set
     private var blockingWrites by mutableStateOf(0)
     private val savedIds = mutableSetOf<String>()
+    private val backfilledRequestIds = mutableSetOf<String>()
     private var historyVersions: Map<String, String> = emptyMap()
 
     // One ordered writer prevents an older composer save from replacing a newer sent turn.
@@ -354,26 +359,38 @@ class AssistantPreviewState(
         testingConnection = true
         connectionTestStatus = null
         val profiles = connections.connections.toList()
-        connectionTestResults = profiles.associate { it.id to "Waiting" }
+        connectionTestResults = profiles.associate { it.id to "Testing" }
         providerJob = requireNotNull(scope).launch {
+            suspend fun testProfile(profile: AssistantConnection): Boolean {
+                if (!testingConnection || generation != applyGeneration) return false
+                return try {
+                    val request = DeepSeekRequest.connectionTest(connection = profile)
+                    val bytes = providerCall(request)
+                    if (testingConnection && generation == applyGeneration) {
+                        val response = AssistantResponseCodec.decode(bytes, request.requestId, request.conversationId, request.baseSnapshotId)
+                        require(response.outcome == AssistantOutcome.EXPLANATION && response.text.length <= 512)
+                        connectionTestResults = connectionTestResults + (profile.id to "Connected")
+                        true
+                    } else {
+                        false
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (testingConnection && generation == applyGeneration) {
+                        connectionTestResults = connectionTestResults + (profile.id to "Not connected · ${(error as? DeepSeekException)?.reason?.message ?: "Test failed"}")
+                    }
+                    false
+                }
+            }
             try {
-                var connected = 0
-                for (profile in profiles) {
-                    if (!testingConnection || generation != applyGeneration) break
-                    connectionTestResults = connectionTestResults + (profile.id to "Testing")
-                    try {
-                        val request = DeepSeekRequest.connectionTest(connection = profile)
-                        val bytes = providerCall(request)
-                        if (testingConnection && generation == applyGeneration) {
-                            val response = AssistantResponseCodec.decode(bytes, request.requestId, request.conversationId, request.baseSnapshotId)
-                            require(response.outcome == AssistantOutcome.EXPLANATION && response.text.length <= 512)
-                            connected++
-                            connectionTestResults = connectionTestResults + (profile.id to "Connected")
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (testingConnection && generation == applyGeneration) connectionTestResults = connectionTestResults + (profile.id to "Not connected · ${(error as? DeepSeekException)?.reason?.message ?: "Test failed"}")
+                val connected = if (profiles.size <= 1) {
+                    profiles.count { testProfile(it) }
+                } else {
+                    coroutineScope {
+                        profiles.map { profile ->
+                            async(start = CoroutineStart.UNDISPATCHED) { testProfile(profile) }
+                        }.awaitAll().count { it }
                     }
                 }
                 if (testingConnection && generation == applyGeneration) connectionTestStatus = if (connected == profiles.size && profiles.size == 1) "Connected." else "$connected of ${profiles.size} connections ready."
@@ -783,13 +800,21 @@ class AssistantPreviewState(
     val supportsApply: Boolean get() = applyCandidate != null
 
     fun canApply(turn: PreviewTurn): Boolean {
+        if (!canApplyBasics(turn)) return false
+        if (runCatching { AssistantProposalReview.changes(requireNotNull(turn.baseSnapshot), requireNotNull(turn.proposal)).isEmpty() }.getOrDefault(true)) return false
+        return matchesCurrentBinding(turn, previewContext())
+    }
+
+    internal fun canApply(turn: PreviewTurn, current: AssistantContextCapture, hasChanges: Boolean): Boolean = hasChanges && canApplyBasics(turn) && matchesCurrentBinding(turn, current)
+
+    private fun canApplyBasics(turn: PreviewTurn): Boolean {
         if (!canChange || !isOpen || applyCandidate == null || isResponding) return false
         if (turn.status != PreviewReplyStatus.COMPLETE || turn.proposalDismissed || turn.applyState != ProposalApplyState.NONE || turn.proposal?.isValid != true || turn.localBindingId == null) return false
         if (turn.proposal.imageAdditions.isNotEmpty() && applyImageCandidate == null) return false
-        if (runCatching { AssistantProposalReview.changes(requireNotNull(turn.baseSnapshot), requireNotNull(turn.proposal)).isEmpty() }.getOrDefault(true)) return false
-        val current = previewContext()
-        return current.error == null && current.snapshot == turn.baseSnapshot && current.localBindingId == turn.localBindingId
+        return true
     }
+
+    private fun matchesCurrentBinding(turn: PreviewTurn, current: AssistantContextCapture): Boolean = current.error == null && current.snapshot == turn.baseSnapshot && current.localBindingId == turn.localBindingId
 
     fun applyProposal(turnId: String) {
         val chat = conversation ?: return
@@ -1135,10 +1160,22 @@ class AssistantPreviewState(
         }
         enqueue(blocksChanges) {
             val create = chat.id !in savedIds
+            val usageEntry = chat.turns.lastOrNull()?.let(::usageEntry)
             withContext(Dispatchers.IO) {
                 repository.save(encode(chat), create)
-                chat.turns.lastOrNull()?.let(::recordUsage)
+                if (usageEntry != null) {
+                    usageRepository?.record(
+                        usageEntry.requestId,
+                        usageEntry.providerId,
+                        usageEntry.providerName,
+                        usageEntry.modelId,
+                        usageEntry.modelName,
+                        usageEntry.atMs,
+                        usageEntry.usage,
+                    )
+                }
             }
+            if (usageEntry != null && usageRepository != null) backfilledRequestIds.add(usageEntry.requestId)
             savedIds.add(chat.id)
             onSaved()
         }
@@ -1173,17 +1210,36 @@ class AssistantPreviewState(
         ) { "Chat write queue is full" }
     }
 
-    private fun recordUsage(turn: PreviewTurn) {
-        if (!turn.provider || turn.status != PreviewReplyStatus.COMPLETE) return
+    private fun usageEntry(turn: PreviewTurn): com.veyarc.data.storage.AssistantUsageEntry? {
+        if (!turn.provider || turn.status != PreviewReplyStatus.COMPLETE) return null
         val providerId = turn.providerId ?: connections.connections.firstOrNull { it.id == turn.connectionId }?.catalogProviderId ?: "custom:${turn.connectionId}"
-        usageRepository?.record(turn.requestId, providerId, turn.providerName, turn.modelId, turn.modelName, turn.createdAtMs, turn.usage)
+        return com.veyarc.data.storage.AssistantUsageEntry(
+            requestId = turn.requestId,
+            providerId = providerId,
+            providerName = turn.providerName,
+            modelId = turn.modelId,
+            modelName = turn.modelName,
+            atMs = turn.createdAtMs,
+            usage = turn.usage,
+        )
     }
 
     private fun backfillUsage() {
-        if (usageRepository == null || !connectionsReady || isLoading) return
-        val completed = conversations.flatMap { it.turns }.filter { it.provider && it.status == PreviewReplyStatus.COMPLETE }.distinctBy { it.requestId }
-        if (completed.isEmpty()) return
-        enqueue(blocksChanges = false) { withContext(Dispatchers.IO) { completed.forEach(::recordUsage) } }
+        val usage = usageRepository ?: return
+        if (!connectionsReady || isLoading) return
+        val entries = conversations.asSequence()
+            .flatMap { it.turns.asSequence() }
+            .filter { it.provider && it.status == PreviewReplyStatus.COMPLETE && it.requestId !in backfilledRequestIds }
+            .distinctBy { it.requestId }
+            .mapNotNull(::usageEntry)
+            .toList()
+        if (entries.isEmpty()) return
+        enqueue(blocksChanges = false) {
+            val pending = entries.filter { it.requestId !in backfilledRequestIds }
+            if (pending.isEmpty()) return@enqueue
+            withContext(Dispatchers.IO) { usage.recordAll(pending) }
+            pending.forEach { backfilledRequestIds.add(it.requestId) }
+        }
     }
 
     private fun updateLast(transform: (PreviewTurn) -> PreviewTurn) = update { chat ->

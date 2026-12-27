@@ -43,12 +43,17 @@ data class AssistantDraftContext(
 @Serializable
 data class AssistantContextSnapshot(val workflowId: String, val snapshotId: String, val json: String) {
     fun validate() {
+        validateAndDecode()
+    }
+
+    internal fun validateAndDecode(): AssistantDraftContext {
         val bytes = json.toByteArray(Charsets.UTF_8)
         require(bytes.size in 1..MAX_BYTES && snapshotId == digest(bytes))
         WorkflowJson.checkNesting(json, 64)
         val decoded = WorkflowJson.decodeStrict(AssistantDraftContext.serializer(), json)
         require(decoded.workflowId == workflowId)
         checkBounds(decoded)
+        return decoded
     }
 
     companion object {
@@ -58,7 +63,7 @@ data class AssistantContextSnapshot(val workflowId: String, val snapshotId: Stri
 
         fun capture(draft: AssistantDraftContext): AssistantContextSnapshot {
             checkBounds(draft)
-            val bytes = ByteArrayOutputStream()
+            val bytes = ByteArrayOutputStream(4096)
             val bounded = object : OutputStream() {
                 override fun write(value: Int) {
                     require(bytes.size() < MAX_BYTES) { "Workflow context is too large to send safely. No blocks were omitted." }
@@ -74,7 +79,18 @@ data class AssistantContextSnapshot(val workflowId: String, val snapshotId: Stri
             return AssistantContextSnapshot(draft.workflowId, digest(payload), payload.toString(Charsets.UTF_8))
         }
 
-        private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        private val hexChars = "0123456789abcdef".toCharArray()
+
+        private fun digest(bytes: ByteArray): String {
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val chars = CharArray(hash.size * 2)
+            for (i in hash.indices) {
+                val value = hash[i].toInt() and 0xFF
+                chars[i * 2] = hexChars[value ushr 4]
+                chars[i * 2 + 1] = hexChars[value and 0x0F]
+            }
+            return String(chars)
+        }
 
         internal fun checkBounds(draft: AssistantDraftContext) {
             require(draft.schemaVersion == 1 && draft.workflowId.length in 1..128)

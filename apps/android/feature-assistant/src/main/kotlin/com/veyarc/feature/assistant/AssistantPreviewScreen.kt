@@ -651,7 +651,7 @@ private fun PreviewTurnContent(state: AssistantPreviewState, turn: PreviewTurn, 
         Surface(Modifier.align(Alignment.End).widthIn(max = 560.dp), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             MessageText(turn.prompt, "Your message", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), onContext = if (turn.baseSnapshot != null) onContext else null)
         }
-        val reply = remember(turn.reply, turn.baseSnapshot) { readableReply(turn) }
+        val reply = remember(turn.reply, turn.baseSnapshot, turn.proposal?.imageAdditions) { readableReply(turn) }
         ThinkingDisclosure(turn, followLatest)
         turn.imageCheckResults.forEach { test ->
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
@@ -711,7 +711,7 @@ private fun ThinkingDisclosure(turn: PreviewTurn, followChat: Boolean) {
     var following by rememberFollowing(list)
     val scope = rememberCoroutineScope()
     val tail = remember { BringIntoViewRequester() }
-    val lines = remember(thinking.text) { thinking.text.lines() }
+    val lines = remember(expanded, thinking.text) { if (expanded) thinking.text.lines() else emptyList() }
     LaunchedEffect(thinking.text, expanded, following, followChat) {
         if (expanded && following && turn.status == PreviewReplyStatus.RESPONDING) {
             withFrameNanos { }
@@ -955,8 +955,10 @@ private fun InlineProposal(state: AssistantPreviewState, turn: PreviewTurn) {
         runCatching { readableChanges(requireNotNull(turn.baseSnapshot), requireNotNull(proposal)) }
     }
     val values = changes.getOrNull().orEmpty()
-    val compact = values.size > 3 || values.any { change ->
-        listOfNotNull(change.before, change.after).any { it.length > 160 || it.lines().size > 3 }
+    val compact = remember(values) {
+        values.size > 3 || values.any { change ->
+            listOfNotNull(change.before, change.after).any { it.length > 160 || it.lines().size > 3 }
+        }
     }
     val previewCount = if (LocalDensity.current.fontScale > 1.5f) 1 else 2
     val status = when {
@@ -1045,7 +1047,7 @@ private fun InlineProposal(state: AssistantPreviewState, turn: PreviewTurn) {
                     }
                     Text(if (state.supportsApply && proposal != null) "Saves a new revision. Does not run it." else "Sample only. Apply is unavailable.", style = MaterialTheme.typography.bodySmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { state.applyProposal(turn.id) }, enabled = changes.isSuccess && state.canApply(turn)) { Text("Apply and save") }
+                        Button(onClick = { state.applyProposal(turn.id) }, enabled = changes.isSuccess && state.canApply(turn, current, values.isNotEmpty())) { Text("Apply and save") }
                         if (proposal != null && !turn.proposalDismissed && turn.applyState == ProposalApplyState.NONE) TextButton(onClick = { state.dismissProposal(turn.id) }, enabled = state.canChange) { Text("Dismiss proposal") }
                     }
                 }
@@ -1078,7 +1080,7 @@ private fun DiffValue(value: String, added: Boolean, compact: Boolean = false, c
     val foreground = if (added) Color(if (dark) 0xFFD4EDDD else 0xFF173F25) else Color(if (dark) 0xFFF4D4D4 else 0xFF603232)
     val lines = remember(value, changed) { changedDiffLines(value, changed) }
     if (lines.isEmpty()) return
-    val hidden = value.lines().size - lines.size
+    val hidden = remember(value, lines.size) { value.lines().size - lines.size }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hidden > 0 && !compact) Text("$hidden unchanged line${if (hidden == 1) "" else "s"} hidden", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(color = rowColor, shape = RoundedCornerShape(8.dp)) {

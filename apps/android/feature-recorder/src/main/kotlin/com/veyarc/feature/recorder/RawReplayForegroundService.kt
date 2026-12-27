@@ -112,12 +112,12 @@ class RawReplayForegroundService : Service() {
 
         fun updatePaused(context: Context, isPaused: Boolean) {
             if (!serviceRunning.get()) return
-            paused.set(isPaused)
+            if (paused.getAndSet(isPaused) == isPaused) return
             val targetPackage = activeTargetPackage.get().orEmpty()
             runCatching {
                 context.getSystemService(NotificationManager::class.java)?.notify(
                     NOTIFICATION_ID,
-                    buildNotification(context, targetPackage),
+                    buildNotification(context, targetPackage, isPaused),
                 )
             }
         }
@@ -137,7 +137,11 @@ class RawReplayForegroundService : Service() {
             )
         }
 
-        private fun buildNotification(context: Context, targetPackage: String): Notification {
+        private fun buildNotification(
+            context: Context,
+            targetPackage: String,
+            isPaused: Boolean = paused.get(),
+        ): Notification {
             val stopIntent = Intent(context, RawReplayStopReceiver::class.java)
             val stopPendingIntent = PendingIntent.getBroadcast(
                 context,
@@ -152,11 +156,11 @@ class RawReplayForegroundService : Service() {
             }
             val pauseIntent = Intent(
                 context,
-                if (paused.get()) RawReplayResumeReceiver::class.java else RawReplayPauseReceiver::class.java,
+                if (isPaused) RawReplayResumeReceiver::class.java else RawReplayPauseReceiver::class.java,
             )
             val pausePendingIntent = PendingIntent.getBroadcast(
                 context,
-                if (paused.get()) RESUME_REQUEST_CODE else PAUSE_REQUEST_CODE,
+                if (isPaused) RESUME_REQUEST_CODE else PAUSE_REQUEST_CODE,
                 pauseIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -164,7 +168,7 @@ class RawReplayForegroundService : Service() {
                 .setSmallIcon(android.R.drawable.ic_media_pause)
                 .setContentTitle("Veyarc raw replay")
                 .setContentText(
-                    if (paused.get()) {
+                    if (isPaused) {
                         "Replay paused for ${targetPackage.ifBlank { "the target app" }}"
                     } else {
                         "Replaying ${targetPackage.ifBlank { "the target app" }}"
@@ -174,8 +178,8 @@ class RawReplayForegroundService : Service() {
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .addAction(
-                    if (paused.get()) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
-                    if (paused.get()) "Resume replay" else "Pause replay",
+                    if (isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
+                    if (isPaused) "Resume replay" else "Pause replay",
                     pausePendingIntent,
                 )
                 .addAction(android.R.drawable.ic_media_pause, "Stop replay", stopPendingIntent)

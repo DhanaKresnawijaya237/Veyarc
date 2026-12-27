@@ -67,7 +67,10 @@ internal data class RunFolderEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index(value = ["workflowId", "createdAtMs"])],
+    indices = [
+        Index(value = ["workflowId", "createdAtMs"]),
+        Index(value = ["encryptedFileName"]),
+    ],
 )
 internal data class WorkflowRevisionEntity(
     val workflowId: String,
@@ -137,7 +140,10 @@ internal data class AssetPreviewEntity(
             childColumns = ["blobKey"],
         ),
     ],
-    indices = [Index(value = ["blobKey"])],
+    indices = [
+        Index(value = ["blobKey"]),
+        Index(value = ["workflowId", "assetId", "revision"]),
+    ],
 )
 internal data class RevisionAssetEntity(
     val workflowId: String,
@@ -157,6 +163,9 @@ internal data class RevisionAssetEntity(
     indices = [
         Index(value = ["workflowId", "startedAtMs"]),
         Index(value = ["folderId"]),
+        Index(value = ["startedAtMs", "runId"]),
+        Index(value = ["status", "startedAtMs", "finishedAtMs"]),
+        Index(value = ["finishedAtMs", "startedAtMs"]),
     ],
 )
 internal data class RunRecordEntity(

@@ -179,7 +179,7 @@ internal interface WorkflowDao {
         "SELECT runId, workflowId, revision, status, startedAtMs, finishedAtMs, " +
             "interruptionReason, completedSteps, totalSteps, folderId, name, " +
             "eventHistoryJson IS NOT NULL AS hasStoredDetails FROM run_records " +
-            "WHERE startedAtMs < :beforeMs OR (startedAtMs = :beforeMs AND runId < :beforeId) " +
+            "WHERE startedAtMs <= :beforeMs AND (startedAtMs < :beforeMs OR (startedAtMs = :beforeMs AND runId < :beforeId)) " +
             "ORDER BY startedAtMs DESC, runId DESC LIMIT :limit",
     )
     fun listEarlierRunSummaries(beforeMs: Long, beforeId: String, limit: Int): List<RunSummaryRow>

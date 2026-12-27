@@ -59,36 +59,166 @@ data class ImagePositionBinding(
 
 /** Results are available only after their search on this execution path. */
 fun List<WorkflowStep>.imageSearchesByStep(): Map<String, Map<String, List<FindImage>>> = buildMap {
-    fun visit(items: List<WorkflowStep>, inherited: Map<String, List<FindImage>>) {
+    fun visit(
+        items: List<WorkflowStep>,
+        inherited: Map<String, List<FindImage>>,
+        collector: ArrayList<FindImage>,
+    ) {
         var available = inherited
-        items.forEach { step ->
+        var timeline: SearchTimeline? = null
+
+        for (step in items) {
             put(step.id, available)
             if (step is ReusableSection) {
-                visit(step.bodySteps, emptyMap())
-                return@forEach
+                if (step.bodySteps.isNotEmpty()) {
+                    visit(step.bodySteps, emptyMap(), ArrayList())
+                }
+                continue
             }
-            val children = when (step) {
-                is IfElse -> listOf(step.thenSteps, step.elseSteps)
-                is Repeat -> listOf(step.bodySteps)
-                is WhileStep -> listOf(step.bodySteps)
-                else -> emptyList()
-            }
-            children.forEach { visit(it, available) }
-            if (step is FindImage) {
-                available = available + (step.name.value to listOf(step))
-            } else if (children.isNotEmpty()) {
-                // Conditional writes can replace an existing result, but cannot introduce one outside their branch.
-                val overrides = children.flatten().imageSearches().filterKeys { it in available }
-                if (overrides.isNotEmpty()) available = available + overrides.mapValues { (name, definitions) -> (available.getValue(name) + definitions).distinct() }
+            when (step) {
+                is FindImage -> {
+                    collector.add(step)
+                    val name = step.name.value
+                    val newSize = if (name in available) available.size else available.size + 1
+                    val currentTimeline = timeline ?: SearchTimeline().also { timeline = it }
+                    val limit = currentTimeline.record(name, listOf(step))
+                    available = TimelineSnapshotMap(inherited, currentTimeline, limit, newSize)
+                }
+
+                is IfElse, is Repeat, is WhileStep -> {
+                    val startIndex = collector.size
+                    when (step) {
+                        is IfElse -> {
+                            visit(step.thenSteps, available, collector)
+                            visit(step.elseSteps, available, collector)
+                        }
+
+                        is Repeat -> visit(step.bodySteps, available, collector)
+
+                        is WhileStep -> visit(step.bodySteps, available, collector)
+                    }
+                    // Conditional writes can replace an existing result, but cannot introduce one outside their branch.
+                    if (available.isNotEmpty() && collector.size > startIndex) {
+                        var overrides: LinkedHashMap<String, MutableList<FindImage>>? = null
+                        for (i in startIndex until collector.size) {
+                            val find = collector[i]
+                            val name = find.name.value
+                            if (name in available) {
+                                val map = overrides ?: LinkedHashMap<String, MutableList<FindImage>>().also { overrides = it }
+                                map.getOrPut(name) { mutableListOf() }.add(find)
+                            }
+                        }
+                        val foundOverrides = overrides
+                        if (foundOverrides != null) {
+                            val currentTimeline = timeline ?: SearchTimeline().also { timeline = it }
+                            var limit = currentTimeline.keys.size
+                            foundOverrides.forEach { (name, definitions) ->
+                                val merged = (available.getValue(name) + definitions).distinct()
+                                limit = currentTimeline.record(name, merged)
+                            }
+                            available = TimelineSnapshotMap(inherited, currentTimeline, limit, available.size)
+                        }
+                    }
+                }
+
+                else -> Unit
             }
         }
     }
-    visit(this@imageSearchesByStep, emptyMap())
+
+    visit(this@imageSearchesByStep, emptyMap(), ArrayList())
 }
 
-fun WorkflowStep.imageResultNames(): Set<VariableName> = buildSet {
+private class SearchTimeline {
+    val keys = ArrayList<String>()
+    val values = ArrayList<List<FindImage>>()
+    private val firstIndexByKey = HashMap<String, Int>()
+    private val singleIndexByKey = HashMap<String, Int>()
+    private var multiIndicesByKey: HashMap<String, MutableList<Int>>? = null
+
+    fun record(key: String, value: List<FindImage>): Int {
+        val index = keys.size
+        keys.add(key)
+        values.add(value)
+        val previousSingle = singleIndexByKey[key]
+        if (previousSingle == null) {
+            firstIndexByKey[key] = index
+            singleIndexByKey[key] = index
+        } else {
+            val multi = multiIndicesByKey ?: HashMap<String, MutableList<Int>>().also { multiIndicesByKey = it }
+            val list = multi.getOrPut(key) { arrayListOf(previousSingle) }
+            list.add(index)
+        }
+        return index + 1
+    }
+
+    fun containsBefore(key: String, limit: Int): Boolean {
+        val first = firstIndexByKey[key] ?: return false
+        return first < limit
+    }
+
+    fun getBefore(key: String, limit: Int): List<FindImage>? {
+        val multi = multiIndicesByKey?.get(key)
+        if (multi != null) {
+            var lo = 0
+            var hi = multi.lastIndex
+            var chosen = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val idx = multi[mid]
+                if (idx < limit) {
+                    chosen = idx
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            return if (chosen >= 0) values[chosen] else null
+        }
+        val single = singleIndexByKey[key] ?: return null
+        return if (single < limit) values[single] else null
+    }
+}
+
+private class TimelineSnapshotMap(
+    private val parent: Map<String, List<FindImage>>,
+    private val timeline: SearchTimeline,
+    private val limit: Int,
+    override val size: Int,
+) : AbstractMap<String, List<FindImage>>() {
+    override fun isEmpty(): Boolean = size == 0
+
+    override fun containsKey(key: String): Boolean = timeline.containsBefore(key, limit) || parent.containsKey(key)
+
+    override fun get(key: String): List<FindImage>? = timeline.getBefore(key, limit) ?: parent[key]
+
+    override val entries: Set<Map.Entry<String, List<FindImage>>>
+        get() {
+            val merged = LinkedHashMap<String, List<FindImage>>(size * 2)
+            collectEntries(merged)
+            return java.util.Collections.unmodifiableSet(merged.entries)
+        }
+
+    private fun collectEntries(out: LinkedHashMap<String, List<FindImage>>) {
+        if (parent is TimelineSnapshotMap) {
+            parent.collectEntries(out)
+        } else if (parent.isNotEmpty()) {
+            out.putAll(parent)
+        }
+        for (i in 0 until limit) {
+            out[timeline.keys[i]] = timeline.values[i]
+        }
+    }
+}
+
+fun WorkflowStep.imageResultNames(): Set<VariableName> {
+    var result: MutableSet<VariableName>? = null
+    fun addName(name: VariableName) {
+        val set = result ?: LinkedHashSet<VariableName>(2).also { result = it }
+        set.add(name)
+    }
     fun operand(value: Operand?) {
-        if (value is ImageResultOperand) add(value.name)
+        if (value is ImageResultOperand) addName(value.name)
     }
     fun condition(value: Condition) {
         when (value) {
@@ -106,24 +236,25 @@ fun WorkflowStep.imageResultNames(): Set<VariableName> = buildSet {
             else -> Unit
         }
     }
-    when (val step = this@imageResultNames) {
-        is TapPoint -> step.imagePosition?.let { add(it.name) }
+    when (this) {
+        is TapPoint -> return imagePosition?.let { setOf(it.name) } ?: emptySet()
 
-        is LongPress -> step.imagePosition?.let { add(it.name) }
+        is LongPress -> return imagePosition?.let { setOf(it.name) } ?: emptySet()
 
-        is RunSection -> step.inputs.values.forEach(::operand)
+        is RunSection -> inputs.values.forEach(::operand)
 
         is SetVariable -> {
-            operand(step.source)
-            operand(step.calculation?.operand)
+            operand(source)
+            operand(calculation?.operand)
         }
 
-        is WaitUntil -> condition(step.condition)
+        is WaitUntil -> condition(condition)
 
-        is IfElse -> condition(step.condition)
+        is IfElse -> condition(condition)
 
-        is WhileStep -> condition(step.condition)
+        is WhileStep -> condition(condition)
 
-        else -> Unit
+        else -> return emptySet()
     }
+    return result ?: emptySet()
 }

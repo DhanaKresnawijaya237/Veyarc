@@ -17,6 +17,7 @@ import com.veyarc.model.NormalizedCoordinate
 import com.veyarc.model.NormalizedRect
 import java.io.Closeable
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -116,6 +117,7 @@ class EphemeralScreenFrame internal constructor(
     private var rgbaBytes: ByteArray,
     internal val capturedBounds: FramePixelBounds = FramePixelBounds(0, 0, widthPx, heightPx),
     private val buffers: ScreenFrameBuffers? = null,
+    internal val frameGeneration: Long = UNTRACKED_FRAME_GENERATION,
 ) : Closeable {
     private var closed = false
 
@@ -181,15 +183,35 @@ class EphemeralScreenFrame internal constructor(
 
     /** Copies the captured region into a caller-owned bitmap that must be recycled. */
     fun copyBitmap(): android.graphics.Bitmap = withRgbaBytes { bytes ->
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Screen snapshot cancelled")
         val width = capturedBounds.width
         val height = capturedBounds.height
+        var opaque = true
+        var alphaIndex = 3
+        while (alphaIndex < bytes.size) {
+            if (bytes[alphaIndex] != OPAQUE_ALPHA) {
+                opaque = false
+                break
+            }
+            alphaIndex += BYTES_PER_PIXEL
+        }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Screen snapshot cancelled")
         val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        if (opaque) {
+            return@withRgbaBytes try {
+                bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
+                bitmap
+            } catch (error: Throwable) {
+                bitmap.recycle()
+                throw error
+            }
+        }
         val row = IntArray(width)
         try {
             for (y in 0 until height) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException("Screen snapshot cancelled")
                 for (x in 0 until width) {
-                    val offset = (y * width + x) * 4
+                    val offset = (y * width + x) * BYTES_PER_PIXEL
                     row[x] = ((bytes[offset + 3].toInt() and 255) shl 24) or ((bytes[offset].toInt() and 255) shl 16) or ((bytes[offset + 1].toInt() and 255) shl 8) or (bytes[offset + 2].toInt() and 255)
                 }
                 bitmap.setPixels(row, 0, width, 0, y, width, 1)
@@ -219,8 +241,10 @@ class EphemeralScreenFrame internal constructor(
         if (buffers == null) released.fill(0) else buffers.release(released)
     }
 
-    private companion object {
-        const val BYTES_PER_PIXEL = 4
+    internal companion object {
+        const val UNTRACKED_FRAME_GENERATION = -1L
+        private const val BYTES_PER_PIXEL = 4
+        private const val OPAQUE_ALPHA = (-1).toByte()
     }
 }
 
@@ -425,6 +449,7 @@ class MediaProjectionFrameCapture(
 internal class ProjectionFrames(private val reader: ImageReader) : Closeable {
     private val buffers = ScreenFrameBuffers()
     private var latest: Image? = null
+    private var frameGeneration = EphemeralScreenFrame.UNTRACKED_FRAME_GENERATION
     private var closed = false
 
     init {
@@ -444,6 +469,7 @@ internal class ProjectionFrames(private val reader: ImageReader) : Closeable {
             if (image != null) {
                 val previous = latest
                 latest = image
+                frameGeneration = nextFrameGeneration.incrementAndGet()
                 previous?.close()
             }
             if (latest != null) break
@@ -455,9 +481,10 @@ internal class ProjectionFrames(private val reader: ImageReader) : Closeable {
             require(image.format == PixelFormat.RGBA_8888) { "MediaProjection returned an unsupported pixel format" }
             val plane = image.planes.singleOrNull()
                 ?: throw MediaProjectionCaptureException("MediaProjection returned an unexpected image layout")
-            copyRgbaFrame(image.width, image.height, image.timestamp, plane.buffer, plane.pixelStride, plane.rowStride, area, buffers)
+            copyRgbaFrame(image.width, image.height, image.timestamp, plane.buffer, plane.pixelStride, plane.rowStride, area, buffers, frameGeneration)
         } catch (error: Throwable) {
             latest = null
+            frameGeneration = EphemeralScreenFrame.UNTRACKED_FRAME_GENERATION
             image.close()
             throw error
         }
@@ -469,6 +496,7 @@ internal class ProjectionFrames(private val reader: ImageReader) : Closeable {
         closed = true
         val image = latest
         latest = null
+        frameGeneration = EphemeralScreenFrame.UNTRACKED_FRAME_GENERATION
         try {
             image?.close()
         } finally {
@@ -481,11 +509,22 @@ internal class ProjectionFrames(private val reader: ImageReader) : Closeable {
         // acquireLatestImage needs two free slots to discard old queued frames while one is held.
         const val MAX_IMAGES = 3
         private const val FIRST_FRAME_TIMEOUT_MS = 1_000L
+        private val nextFrameGeneration = AtomicLong(0L)
     }
 }
 
 /** Copies only needed pixels, using bulk row reads for the usual tightly packed RGBA layout. */
-internal fun copyRgbaFrame(width: Int, height: Int, timestampNanos: Long, source: ByteBuffer, pixelStride: Int, rowStride: Int, area: ScreenCaptureArea = ScreenCaptureArea.FullScreen, buffers: ScreenFrameBuffers? = null): EphemeralScreenFrame {
+internal fun copyRgbaFrame(
+    width: Int,
+    height: Int,
+    timestampNanos: Long,
+    source: ByteBuffer,
+    pixelStride: Int,
+    rowStride: Int,
+    area: ScreenCaptureArea = ScreenCaptureArea.FullScreen,
+    buffers: ScreenFrameBuffers? = null,
+    frameGeneration: Long = EphemeralScreenFrame.UNTRACKED_FRAME_GENERATION,
+): EphemeralScreenFrame {
     require(width in 1..MAX_CAPTURE_DIMENSION_PX && height in 1..MAX_CAPTURE_DIMENSION_PX && width.toLong() * height <= MAX_CAPTURE_PIXEL_COUNT) { "Projection frame is too large or invalid" }
     require(pixelStride >= 4 && rowStride.toLong() >= (width - 1L) * pixelStride + 4) { "MediaProjection returned invalid pixel strides" }
     val bounds = when (area) {
@@ -511,7 +550,7 @@ internal fun copyRgbaFrame(width: Int, height: Int, timestampNanos: Long, source
                 }
             }
         }
-        return EphemeralScreenFrame(width, height, timestampNanos, output, bounds, buffers)
+        return EphemeralScreenFrame(width, height, timestampNanos, output, bounds, buffers, frameGeneration)
     } catch (error: Throwable) {
         if (buffers == null) output.fill(0) else buffers.release(output)
         throw error

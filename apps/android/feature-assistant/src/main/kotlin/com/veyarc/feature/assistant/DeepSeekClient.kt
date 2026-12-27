@@ -7,9 +7,11 @@ import com.veyarc.data.storage.AssistantProtocol
 import com.veyarc.model.WorkflowJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -73,39 +75,46 @@ class AssistantClient internal constructor(
     }
 
     private val busy = AtomicBoolean(false)
-    private val transport = OkHttpClient.Builder()
+    private val transport = sharedTransport.newBuilder()
         .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .callTimeout(deadlineMs ?: 0, TimeUnit.MILLISECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .cookieJar(CookieJar.NO_COOKIES)
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .build()
 
     /** Owner cancellation closes the same attempt used by explicit Stop/key-change cancellation. */
     suspend fun await(request: AssistantRequest, apiKey: String, cancellation: DeepSeekCancellation = DeepSeekCancellation()): ByteArray = suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { cancellation.cancel() }
+        continuation.invokeOnCancellation {
+            val active = cancellation.markCancelled()
+            if (active != null) ioScope.launch { active.cancel() }
+        }
         // The blocking worker always releases its connection in complete()'s finally block.
-        CoroutineScope(Dispatchers.IO).launch {
+        ioScope.launch {
             continuation.resumeWith(runCatching { complete(request, apiKey, cancellation) })
         }
     }
 
     /** Explicit discovery sends a credential, but no chat, attachments or workflow. */
     suspend fun discoverModels(apiKey: String, cancellation: DeepSeekCancellation = DeepSeekCancellation()): List<AssistantModelConfig> = suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { cancellation.cancel() }
-        CoroutineScope(Dispatchers.IO).launch { continuation.resumeWith(runCatching { listModels(apiKey, cancellation) }) }
+        continuation.invokeOnCancellation {
+            val active = cancellation.markCancelled()
+            if (active != null) ioScope.launch { active.cancel() }
+        }
+        ioScope.launch { continuation.resumeWith(runCatching { listModels(apiKey, cancellation) }) }
     }
 
     internal fun listModels(apiKey: String, cancellation: DeepSeekCancellation = DeepSeekCancellation()): List<AssistantModelConfig> {
         if (!AssistantKeyStore.isValidEntry(apiKey)) throw DeepSeekException(DeepSeekFailure.KEY_REQUIRED)
         if (!busy.compareAndSet(false, true)) throw DeepSeekException(DeepSeekFailure.BUSY)
         var call: Call? = null
-        try {
+        val started = System.nanoTime()
+        val discoveryDeadlineMs = deadlineMs ?: DISCOVERY_DEADLINE_MS
+        fun checkActive() {
             cancellation.checkActive()
+            if (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= discoveryDeadlineMs) throw DeepSeekException(DeepSeekFailure.TIMEOUT)
+        }
+        try {
+            checkActive()
             val base = endpoint.toString().toHttpUrl()
             val path = when {
                 discoveryProviderId == "cloudflare-workers-ai" -> base.encodedPath.removeSuffix("/ai/v1/chat/completions") + "/ai/models/search"
@@ -118,16 +127,22 @@ class AssistantClient internal constructor(
             val result = mutableListOf<AssistantModelConfig>()
             val cursors = mutableSetOf<String>()
             var cursor: String? = null
-            val discoveryTransport = transport.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
             do {
+                checkActive()
+                val remainingMs = (discoveryDeadlineMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).coerceAtLeast(1L)
                 val url = modelsEndpoint.newBuilder().apply {
-                    if (cursor != null) addQueryParameter(when {
-                        discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> "pageToken"
-                        discoveryProviderId == "cloudflare-workers-ai" -> "page"
-                        else -> "after_id"
-                    }, cursor)
+                    if (cursor != null) {
+                        addQueryParameter(
+                            when {
+                                discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> "pageToken"
+                                discoveryProviderId == "cloudflare-workers-ai" -> "page"
+                                else -> "after_id"
+                            },
+                            cursor,
+                        )
+                    }
                 }.build()
-                val http = Request.Builder().url(url).header("Accept", "application/json").header("Accept-Encoding", "identity").apply {
+                val http = Request.Builder().url(url).header("Accept", "application/json").header("Accept-Encoding", "gzip").apply {
                     when {
                         discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> header("x-goog-api-key", apiKey)
                         discoveryProviderId == "azure-openai-responses" -> header("api-key", apiKey)
@@ -138,11 +153,12 @@ class AssistantClient internal constructor(
                         else -> header("Authorization", "Bearer $apiKey")
                     }
                 }.get().build()
-                val active = discoveryTransport.newCall(http)
+                val active = transport.newCall(http)
+                active.timeout().timeout(minOf(15_000L, remainingMs), TimeUnit.MILLISECONDS)
                 call = active
                 cancellation.attach(active, nextPage = cursor != null)
                 val page = active.execute().use { response ->
-                    cancellation.checkActive()
+                    checkActive()
                     if (response.code != 200) throw DeepSeekException(if (response.code == 401) DeepSeekFailure.KEY_REQUIRED else DeepSeekFailure.UNAVAILABLE)
                     require(response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
                     val input = when (response.header("Content-Encoding")?.lowercase()) {
@@ -150,7 +166,7 @@ class AssistantClient internal constructor(
                         "gzip" -> GZIPInputStream(response.body.byteStream())
                         else -> throw DeepSeekException(DeepSeekFailure.INVALID_RESPONSE)
                     }
-                    val root = BoundedResponse(input, cancellation::checkActive, 4 * 1024 * 1024).use { parseObject(it.readBytes()) }
+                    val root = BoundedResponse(input, ::checkActive, 4 * 1024 * 1024).use { parseObject(it.readBytes()) }
                     require(root["error"] == null || root["error"] == JsonNull)
                     ProviderModelDiscovery.decode(root, discoveryProtocol, discoveryProviderId)
                 }
@@ -159,7 +175,7 @@ class AssistantClient internal constructor(
                 cursor = page.next
                 if (cursor != null) require(cursors.add(cursor) && cursors.size <= 32)
             } while (cursor != null)
-            cancellation.checkActive()
+            checkActive()
             cancellation.finish()
             return result.distinctBy { it.id }
         } catch (error: Exception) {
@@ -183,9 +199,15 @@ class AssistantClient internal constructor(
         if (!busy.compareAndSet(false, true)) throw DeepSeekException(DeepSeekFailure.BUSY)
         var call: Call? = null
         val started = System.nanoTime()
+        val readTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(readTimeoutMs.toLong())
+        var lastProgressNanos = started
+        var trackingStreamProgress = false
+        val markProgress = { lastProgressNanos = System.nanoTime() }
         fun checkActive() {
             cancellation.checkActive()
-            if (deadlineMs != null && TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= deadlineMs) throw DeepSeekException(DeepSeekFailure.TIMEOUT)
+            val now = System.nanoTime()
+            if (deadlineMs != null && TimeUnit.NANOSECONDS.toMillis(now - started) >= deadlineMs) throw DeepSeekException(DeepSeekFailure.TIMEOUT)
+            if (trackingStreamProgress && now - lastProgressNanos >= readTimeoutNanos) throw DeepSeekException(DeepSeekFailure.TIMEOUT)
         }
         try {
             checkActive()
@@ -250,12 +272,16 @@ class AssistantClient internal constructor(
                     "gzip" -> GZIPInputStream(raw)
                     else -> throw DeepSeekException(DeepSeekFailure.INVALID_RESPONSE)
                 }
+                if (request.streaming) {
+                    lastProgressNanos = System.nanoTime()
+                    trackingStreamProgress = true
+                }
                 BoundedResponse(input, ::checkActive, responseLimit(request)).use { bounded ->
                     when (protocol) {
-                        AssistantProtocol.OPENAI_RESPONSES -> if (request.streaming) OpenAIResponses.read(bounded, request, cancellation) else OpenAIResponses.decode(parseObject(bounded.readBytes()), request)
-                        AssistantProtocol.ANTHROPIC_MESSAGES -> if (request.streaming) AnthropicMessages.read(bounded, request, cancellation) else AnthropicMessages.decode(parseObject(bounded.readBytes()), request)
-                        AssistantProtocol.GOOGLE_GENERATIVE_AI -> if (request.streaming) GoogleContent.read(bounded, request, cancellation) else GoogleContent.decode(parseObject(bounded.readBytes()), request)
-                        else -> if (request.streaming) DeepSeekStream.read(bounded, request, cancellation) else decode(bounded.readBytes(), request)
+                        AssistantProtocol.OPENAI_RESPONSES -> if (request.streaming) OpenAIResponses.read(bounded, request, cancellation, markProgress) else OpenAIResponses.decode(parseObject(bounded.readBytes()), request)
+                        AssistantProtocol.ANTHROPIC_MESSAGES -> if (request.streaming) AnthropicMessages.read(bounded, request, cancellation, markProgress) else AnthropicMessages.decode(parseObject(bounded.readBytes()), request)
+                        AssistantProtocol.GOOGLE_GENERATIVE_AI -> if (request.streaming) GoogleContent.read(bounded, request, cancellation, markProgress) else GoogleContent.decode(parseObject(bounded.readBytes()), request)
+                        else -> if (request.streaming) DeepSeekStream.read(bounded, request, cancellation, markProgress) else decode(bounded.readBytes(), request)
                     }
                 }
             }
@@ -302,6 +328,25 @@ class AssistantClient internal constructor(
     }
 
     companion object {
+        private const val DISCOVERY_DEADLINE_MS = 45_000L
+        private val DEEPSEEK_REASONING_KEYS = arrayOf("reasoning_content")
+        private val COMPAT_REASONING_KEYS = arrayOf("reasoning_content", "reasoning", "reasoning_text")
+        internal val FORBIDDEN_CHUNK_FIELDS = arrayOf("error", "tool_calls", "function_call", "refusal", "content_filter_results")
+        private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val sharedPool = ConnectionPool(5, 30, TimeUnit.SECONDS)
+        private val sharedTransport = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectionPool(sharedPool)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+
+        fun evictIdleConnections() {
+            sharedPool.evictAll()
+        }
+
         internal fun endpoint(connection: AssistantConnection, modelId: String): URL {
             connection.validate()
             val model = connection.models.first { it.id == modelId }
@@ -325,8 +370,15 @@ class AssistantClient internal constructor(
         // Thinking adds many SSE envelopes; each final JSON response still has a byte guard.
         internal fun responseLimit(request: AssistantRequest) = if (request.strictDeepSeek && !request.thinkingEnabled) MAX_RESPONSE_BYTES else 32 * 1024 * 1024
 
+        internal fun checkNoForbiddenFields(fields: JsonObject) {
+            for (key in FORBIDDEN_CHUNK_FIELDS) {
+                val value = fields[key]
+                require(value == null || value == JsonNull)
+            }
+        }
+
         internal fun reasoningBytes(fields: JsonObject, request: AssistantRequest): Int {
-            val size = reasoningText(fields, request).toByteArray(Charsets.UTF_8).size
+            val size = utf8ByteLength(reasoningText(fields, request))
             require(!request.strictDeepSeek || request.thinkingEnabled || size == 0)
             if (size > MAX_REASONING_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
             return size
@@ -352,18 +404,25 @@ class AssistantClient internal constructor(
             else -> error("Unsupported content")
         }
         internal fun reasoningText(fields: JsonObject, request: AssistantRequest): String {
-            val direct = (if (request.strictDeepSeek) listOf("reasoning_content") else listOf("reasoning_content", "reasoning", "reasoning_text")).firstNotNullOfOrNull { key ->
-                (fields[key] as? JsonPrimitive)?.takeUnless { it == JsonNull }?.also { require(it.isString) }?.content?.takeIf { it.isNotEmpty() }
-            }.orEmpty()
-            val chunks = if (request.strictDeepSeek) {
-                ""
-            } else {
-                (fields["content"] as? JsonArray).orEmpty().joinToString("") { part ->
-                    part as JsonObject
-                    if (part["type"] == JsonPrimitive("thinking")) (part["thinking"] as JsonArray).joinToString("") { (it as JsonObject).string("text") } else ""
+            val keys = if (request.strictDeepSeek) DEEPSEEK_REASONING_KEYS else COMPAT_REASONING_KEYS
+            var direct = ""
+            for (key in keys) {
+                val primitive = fields[key] as? JsonPrimitive
+                if (primitive != null && primitive != JsonNull) {
+                    require(primitive.isString)
+                    if (primitive.content.isNotEmpty()) {
+                        direct = primitive.content
+                        break
+                    }
                 }
             }
-            return direct + chunks
+            if (request.strictDeepSeek) return direct
+            val contentArray = fields["content"] as? JsonArray ?: return direct
+            val chunks = contentArray.joinToString("") { part ->
+                part as JsonObject
+                if (part["type"] == JsonPrimitive("thinking")) (part["thinking"] as JsonArray).joinToString("") { (it as JsonObject).string("text") } else ""
+            }
+            return if (chunks.isEmpty()) direct else direct + chunks
         }
 
         internal fun decode(bytes: ByteArray, request: AssistantRequest): ByteArray = try {
@@ -376,19 +435,20 @@ class AssistantClient internal constructor(
             require(choice["index"] == JsonPrimitive(0) && choice.string("finish_reason") == "stop")
             val message = choice["message"] as JsonObject
             require(message.string("role") == "assistant")
-            listOf(envelope, choice, message).forEach { fields ->
-                listOf("error", "tool_calls", "function_call", "refusal", "content_filter_results").forEach {
-                    require(fields[it] == null || fields[it] == JsonNull)
-                }
-            }
-            reasoningBytes(message, request)
+            checkNoForbiddenFields(envelope)
+            checkNoForbiddenFields(choice)
+            checkNoForbiddenFields(message)
+            val reasoning = reasoningText(message, request)
+            val reasoningSize = utf8ByteLength(reasoning)
+            require(!request.strictDeepSeek || request.thinkingEnabled || reasoningSize == 0)
+            if (reasoningSize > MAX_REASONING_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
             val content = contentText(message, request).toByteArray(Charsets.UTF_8)
             if (content.size > AssistantResponseCodec.MAX_BYTES) throw DeepSeekException(DeepSeekFailure.RESPONSE_TOO_LARGE)
             AssistantResponseCodec.decode(content, request.requestId, request.conversationId, request.baseSnapshotId)
             request.captureUsage(envelope["usage"] as? JsonObject)
-            if (request.thinkingEnabled && reasoningText(message, request).isNotEmpty()) {
+            if (request.thinkingEnabled && reasoning.isNotEmpty()) {
                 AssistantThinkingBuffer(request).apply {
-                    append(reasoningText(message, request))
+                    append(reasoning)
                     finish()
                 }
             }
@@ -404,10 +464,298 @@ class AssistantClient internal constructor(
         internal fun parseObject(bytes: ByteArray): JsonObject {
             val json = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            return parseObject(json)
+        }
+
+        internal fun parseObject(json: String): JsonObject {
             WorkflowJson.checkNesting(json, 64)
             AssistantResponseCodec.rejectDuplicateKeys(json)
             return WorkflowJson.format.parseToJsonElement(json) as JsonObject
         }
+
+        internal fun utf8ByteLength(text: String): Int {
+            var bytes = 0
+            var i = 0
+            val length = text.length
+            while (i < length) {
+                val c = text[i]
+                when {
+                    c.code < 0x80 -> {
+                        bytes += 1
+                        i++
+                    }
+
+                    c.code < 0x800 -> {
+                        bytes += 2
+                        i++
+                    }
+
+                    c.isHighSurrogate() && i + 1 < length && text[i + 1].isLowSurrogate() -> {
+                        bytes += 4
+                        i += 2
+                    }
+
+                    c.isSurrogate() -> {
+                        bytes += 1
+                        i++
+                    }
+
+                    else -> {
+                        bytes += 3
+                        i++
+                    }
+                }
+            }
+            return bytes
+        }
+
+        internal fun jsonUtf8Size(element: JsonElement): Int = when (element) {
+            JsonNull -> 4
+
+            is JsonPrimitive -> if (element.isString) jsonStringUtf8Size(element.content) else utf8ByteLength(element.content)
+
+            is JsonArray -> {
+                var total = 2
+                for (i in element.indices) {
+                    if (i > 0) total++
+                    total += jsonUtf8Size(element[i])
+                }
+                total
+            }
+
+            is JsonObject -> {
+                var total = 2
+                var first = true
+                for ((key, value) in element) {
+                    if (!first) total++ else first = false
+                    total += jsonStringUtf8Size(key) + 1 + jsonUtf8Size(value)
+                }
+                total
+            }
+        }
+
+        private fun jsonStringUtf8Size(text: String): Int {
+            var total = 2
+            var i = 0
+            val length = text.length
+            while (i < length) {
+                val c = text[i]
+                when {
+                    c == '"' || c == '\\' || c == '\b' || c == '\u000c' || c == '\n' || c == '\r' || c == '\t' -> {
+                        total += 2
+                        i++
+                    }
+
+                    c.code < 0x20 -> {
+                        total += 6
+                        i++
+                    }
+
+                    c.code < 0x80 -> {
+                        total += 1
+                        i++
+                    }
+
+                    c.code < 0x800 -> {
+                        total += 2
+                        i++
+                    }
+
+                    c.isHighSurrogate() && i + 1 < length && text[i + 1].isLowSurrogate() -> {
+                        total += 4
+                        i += 2
+                    }
+
+                    c.isSurrogate() -> {
+                        total += 1
+                        i++
+                    }
+
+                    else -> {
+                        total += 3
+                        i++
+                    }
+                }
+            }
+            return total
+        }
+
+        internal fun encodeJsonUtf8(element: JsonObject): ByteArray {
+            val out = ByteArray(jsonUtf8Size(element))
+            val written = writeJsonUtf8(element, out, 0)
+            check(written == out.size)
+            return out
+        }
+
+        private fun writeJsonUtf8(element: JsonElement, out: ByteArray, start: Int): Int {
+            var pos = start
+            when (element) {
+                JsonNull -> {
+                    out[pos++] = 'n'.code.toByte()
+                    out[pos++] = 'u'.code.toByte()
+                    out[pos++] = 'l'.code.toByte()
+                    out[pos++] = 'l'.code.toByte()
+                }
+
+                is JsonPrimitive -> {
+                    pos = if (element.isString) {
+                        writeJsonStringUtf8(element.content, out, pos)
+                    } else {
+                        writeRawUtf8(element.content, out, pos)
+                    }
+                }
+
+                is JsonArray -> {
+                    out[pos++] = '['.code.toByte()
+                    for (i in element.indices) {
+                        if (i > 0) out[pos++] = ','.code.toByte()
+                        pos = writeJsonUtf8(element[i], out, pos)
+                    }
+                    out[pos++] = ']'.code.toByte()
+                }
+
+                is JsonObject -> {
+                    out[pos++] = '{'.code.toByte()
+                    var first = true
+                    for ((key, value) in element) {
+                        if (!first) out[pos++] = ','.code.toByte() else first = false
+                        pos = writeJsonStringUtf8(key, out, pos)
+                        out[pos++] = ':'.code.toByte()
+                        pos = writeJsonUtf8(value, out, pos)
+                    }
+                    out[pos++] = '}'.code.toByte()
+                }
+            }
+            return pos
+        }
+
+        private fun writeRawUtf8(text: String, out: ByteArray, start: Int): Int {
+            var pos = start
+            var i = 0
+            val length = text.length
+            while (i < length) {
+                val c = text[i]
+                val code = c.code
+                if (code < 0x80) {
+                    out[pos++] = code.toByte()
+                    i++
+                } else if (code < 0x800) {
+                    out[pos++] = (0xC0 or (code ushr 6)).toByte()
+                    out[pos++] = (0x80 or (code and 0x3F)).toByte()
+                    i++
+                } else if (c.isHighSurrogate() && i + 1 < length && text[i + 1].isLowSurrogate()) {
+                    val cp = Character.toCodePoint(c, text[i + 1])
+                    out[pos++] = (0xF0 or (cp ushr 18)).toByte()
+                    out[pos++] = (0x80 or ((cp ushr 12) and 0x3F)).toByte()
+                    out[pos++] = (0x80 or ((cp ushr 6) and 0x3F)).toByte()
+                    out[pos++] = (0x80 or (cp and 0x3F)).toByte()
+                    i += 2
+                } else if (c.isSurrogate()) {
+                    out[pos++] = '?'.code.toByte()
+                    i++
+                } else {
+                    out[pos++] = (0xE0 or (code ushr 12)).toByte()
+                    out[pos++] = (0x80 or ((code ushr 6) and 0x3F)).toByte()
+                    out[pos++] = (0x80 or (code and 0x3F)).toByte()
+                    i++
+                }
+            }
+            return pos
+        }
+
+        private fun writeJsonStringUtf8(text: String, out: ByteArray, start: Int): Int {
+            var pos = start
+            out[pos++] = '"'.code.toByte()
+            var i = 0
+            val length = text.length
+            while (i < length) {
+                val c = text[i]
+                val code = c.code
+                if (code in 0x20..0x7F && c != '"' && c != '\\') {
+                    out[pos++] = code.toByte()
+                    i++
+                    continue
+                }
+                when {
+                    c == '"' || c == '\\' -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = code.toByte()
+                        i++
+                    }
+
+                    c == '\b' -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = 'b'.code.toByte()
+                        i++
+                    }
+
+                    c == '\u000c' -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = 'f'.code.toByte()
+                        i++
+                    }
+
+                    c == '\n' -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = 'n'.code.toByte()
+                        i++
+                    }
+
+                    c == '\r' -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = 'r'.code.toByte()
+                        i++
+                    }
+
+                    c == '\t' -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = 't'.code.toByte()
+                        i++
+                    }
+
+                    code < 0x20 -> {
+                        out[pos++] = '\\'.code.toByte()
+                        out[pos++] = 'u'.code.toByte()
+                        out[pos++] = '0'.code.toByte()
+                        out[pos++] = '0'.code.toByte()
+                        out[pos++] = HEX_BYTES[(code ushr 4) and 0xF]
+                        out[pos++] = HEX_BYTES[code and 0xF]
+                        i++
+                    }
+
+                    code < 0x800 -> {
+                        out[pos++] = (0xC0 or (code ushr 6)).toByte()
+                        out[pos++] = (0x80 or (code and 0x3F)).toByte()
+                        i++
+                    }
+
+                    c.isHighSurrogate() && i + 1 < length && text[i + 1].isLowSurrogate() -> {
+                        val cp = Character.toCodePoint(c, text[i + 1])
+                        out[pos++] = (0xF0 or (cp ushr 18)).toByte()
+                        out[pos++] = (0x80 or ((cp ushr 12) and 0x3F)).toByte()
+                        out[pos++] = (0x80 or ((cp ushr 6) and 0x3F)).toByte()
+                        out[pos++] = (0x80 or (cp and 0x3F)).toByte()
+                        i += 2
+                    }
+
+                    c.isSurrogate() -> {
+                        out[pos++] = '?'.code.toByte()
+                        i++
+                    }
+
+                    else -> {
+                        out[pos++] = (0xE0 or (code ushr 12)).toByte()
+                        out[pos++] = (0x80 or ((code ushr 6) and 0x3F)).toByte()
+                        out[pos++] = (0x80 or (code and 0x3F)).toByte()
+                        i++
+                    }
+                }
+            }
+            out[pos++] = '"'.code.toByte()
+            return pos
+        }
+
+        private val HEX_BYTES = "0123456789abcdef".toByteArray(Charsets.US_ASCII)
 
         internal fun JsonObject.string(key: String): String = (getValue(key) as JsonPrimitive).also { require(it.isString) }.content
     }

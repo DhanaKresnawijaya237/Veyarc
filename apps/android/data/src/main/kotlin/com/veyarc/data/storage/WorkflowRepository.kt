@@ -158,7 +158,7 @@ class WorkflowStorageException(message: String, cause: Throwable? = null) : Exce
 
 /** Local encrypted workflow storage with Room-backed metadata and revision history. */
 class WorkflowRepository internal constructor(
-    private val database: VeyarcDatabase,
+    database: VeyarcDatabase,
     private val files: EncryptedFileStore,
     private val nowMs: () -> Long,
     private val templateCodec: EncryptedTemplateAssetCodec = EncryptedTemplateAssetCodec(
@@ -166,7 +166,17 @@ class WorkflowRepository internal constructor(
     ),
     private val assetStore: WorkflowAssetBlobStore? = null,
     private val chatFiles: EncryptedFileStore? = null,
+    private val ownsDatabase: Boolean = true,
 ) {
+    private val backingDatabase: VeyarcDatabase = database
+
+    @Volatile
+    private var closed = false
+    private val database: VeyarcDatabase
+        get() {
+            check(!closed) { "Workflow repository is closed" }
+            return backingDatabase
+        }
     private val previewCache = object : LinkedHashMap<String, BundleAsset>(PREVIEW_CACHE_SIZE + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, BundleAsset>?): Boolean = size > PREVIEW_CACHE_SIZE
     }
@@ -174,12 +184,13 @@ class WorkflowRepository internal constructor(
     constructor(
         context: Context,
         nowMs: () -> Long = { System.currentTimeMillis() },
-    ) : this(context.applicationContext, nowMs, VeyarcDatabase.create(context))
+    ) : this(context.applicationContext, nowMs, VeyarcDatabase.shared(context), ownsDatabase = false)
 
     private constructor(
         context: Context,
         nowMs: () -> Long,
         database: VeyarcDatabase,
+        ownsDatabase: Boolean,
     ) : this(
         database = database,
         files = EncryptedFileStore(
@@ -189,6 +200,7 @@ class WorkflowRepository internal constructor(
         nowMs = nowMs,
         assetStore = WorkflowAssetBlobStore.create(context, database, nowMs),
         chatFiles = ChatRepository.createFiles(context),
+        ownsDatabase = ownsDatabase,
     )
 
     fun saveRevision(
@@ -494,7 +506,7 @@ class WorkflowRepository internal constructor(
         assetId: AssetId,
     ): BundleAsset = synchronized(this) {
         val cacheKey = "$workflowId:$revision:${assetId.value}"
-        previewCache[cacheKey]?.let { return@synchronized it }
+        synchronized(previewCache) { previewCache[cacheKey] }?.let { return@synchronized it }
         val metadata = ensureManifestRevision(requireRevision(workflowId, revision))
         val mapping = requireManifestAssetMapping(metadata, assetId)
         val decoded = readOrRebuildPreview(AssetBlobKey(mapping.blobKey))
@@ -511,7 +523,7 @@ class WorkflowRepository internal constructor(
         } finally {
             decoded.clear()
         }
-        previewCache[cacheKey] = preview
+        synchronized(previewCache) { previewCache[cacheKey] = preview }
         preview
     }
 
@@ -573,8 +585,8 @@ class WorkflowRepository internal constructor(
 
     fun reconcileStorage(maxEntries: Int = DEFAULT_MAINTENANCE_LIMIT): StorageMaintenanceReport = synchronized(this) {
         require(maxEntries > 0) { "Maintenance limit must be positive" }
-        val report = requireNotNull(assetStore) { "Shared workflow asset store is unavailable" }.reconcile(maxEntries)
         val dao = database.workflowDao()
+        val report = requireNotNull(assetStore) { "Shared workflow asset store is unavailable" }.reconcile(maxEntries)
         val orphanedRevisionFiles = files.listCommittedFileNames(maxEntries).count { fileName ->
             if (!REVISION_FILE_PATTERN.matches(fileName) || dao.findRevisionByFileName(fileName) != null) {
                 false
@@ -918,11 +930,11 @@ class WorkflowRepository internal constructor(
         true
     }
 
-    fun loadRunDashboard(recentLimit: Int = 20): RunDashboardSummary = synchronized(this) {
+    fun loadRunDashboard(recentLimit: Int = 20): RunDashboardSummary {
         require(recentLimit in 1..MAX_HISTORY_LIMIT) {
             "Recent run limit must be between 1 and $MAX_HISTORY_LIMIT"
         }
-        database.runInTransaction<RunDashboardSummary> {
+        return database.runInTransaction<RunDashboardSummary> {
             val dao = database.workflowDao()
             RunDashboardSummary(
                 statusCounts = dao.countRunsByStatus().associate { runStatus(it.status) to it.count },
@@ -962,7 +974,7 @@ class WorkflowRepository internal constructor(
         ) { "Cannot delete a workflow while a run is active" }
 
         val revisions = dao.listRevisions(workflowId)
-        val chats = database.chatDao().list().filter { it.scopeId == workflowId }
+        val chats = database.chatDao().listForWorkflow(workflowId)
         try {
             database.runInTransaction {
                 dao.deleteRunsForWorkflow(workflowId)
@@ -974,7 +986,7 @@ class WorkflowRepository internal constructor(
             }
             revisions.forEach { revision -> files.delete(revision.encryptedFileName) }
             chats.forEach { chat -> runCatching { chatFiles?.delete(chat.encryptedFileName) } }
-            previewCache.keys.removeAll { it.startsWith("$workflowId:") }
+            synchronized(previewCache) { previewCache.keys.removeAll { it.startsWith("$workflowId:") } }
             runCatching { assetStore?.collectGarbage() }
         } catch (error: Exception) {
             throw WorkflowStorageException("Could not delete workflow", error)
@@ -982,8 +994,11 @@ class WorkflowRepository internal constructor(
     }
 
     fun close() {
-        previewCache.clear()
-        database.close()
+        if (!closed) {
+            closed = true
+            synchronized(previewCache) { previewCache.clear() }
+            if (ownsDatabase) backingDatabase.close()
+        }
     }
 
     private fun toStoredRunRecord(record: RunRecordEntity): StoredRunRecord = StoredRunRecord(
