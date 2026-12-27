@@ -23,13 +23,19 @@ data class AssistantProvider(val id: String, val name: String, val baseUrl: Stri
 /** Provider endpoint presets and documented defaults; live model lists belong to each connection. */
 object AssistantProviderCatalog {
     @Serializable internal data class Directory(val providers: List<AssistantProvider>, val formatVersion: Int = 0, val revision: Long = 0)
+
     @Serializable internal data class Cache(val version: Int, val models: Map<String, List<AssistantModelConfig>> = emptyMap())
     private const val MAX_BYTES = 4 * 1024 * 1024
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val revisionState = MutableStateFlow(0L)
     val revision = revisionState.asStateFlow()
+
     @Volatile private var cached = Cache(2)
     private var cacheLoaded = false
+
     @Volatile private var downloaded: Directory? = null
     private val bundled: Directory by lazy {
         val text = javaClass.getResourceAsStream("/assistant-providers.json")!!.bufferedReader().use { it.readText() }
@@ -42,8 +48,7 @@ object AssistantProviderCatalog {
     val providers: List<AssistantProvider> get() = (downloaded ?: bundled).providers
 
     private fun key(connection: AssistantConnection) = "${connection.id}|${connection.baseUrlFor(connection.defaultModel)}|${connection.protocolFor(connection.defaultModel)}"
-    fun models(connection: AssistantConnection): List<AssistantModelConfig> =
-        (cached.models[key(connection)].orEmpty() + providers.firstOrNull { it.id == connection.catalogProviderId }?.models.orEmpty()).distinctBy { it.id }
+    fun models(connection: AssistantConnection): List<AssistantModelConfig> = (cached.models[key(connection)].orEmpty() + providers.firstOrNull { it.id == connection.catalogProviderId }?.models.orEmpty()).distinctBy { it.id }
 
     @Synchronized
     fun loadCached(context: Context) {

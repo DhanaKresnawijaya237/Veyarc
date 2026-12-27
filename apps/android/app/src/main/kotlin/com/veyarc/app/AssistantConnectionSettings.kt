@@ -237,11 +237,15 @@ internal fun AssistantConnectionSettings(
                                     Text(profile.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (profiles.defaultConnectionId == profile.id) Text("Default", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
-                                Text(status, style = MaterialTheme.typography.labelMedium, color = when {
-                                    failed -> MaterialTheme.colorScheme.error
-                                    result == "Connected" -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                })
+                                Text(
+                                    status,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = when {
+                                        failed -> MaterialTheme.colorScheme.error
+                                        result == "Connected" -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
                             }
                             if (assistant != null) {
                                 if (!busy && hasKeys[profile.id] != true) {

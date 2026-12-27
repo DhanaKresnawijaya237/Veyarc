@@ -33,6 +33,7 @@ internal fun normalizedIntensity(value: Float): Float = if (value.isFinite()) va
 internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float): ColorScheme {
     val base = if (dark) DarkColors else LightColors
     val amount = normalizedIntensity(intensity)
+
     // Keep background tint subtle so each mode retains its neutral base.
     fun tint(color: Color, seed: Color, strength: Float): Color {
         val lightness = color.convert(ColorSpaces.Oklab).red
@@ -51,12 +52,28 @@ internal fun themeColors(palette: ThemePalette, dark: Boolean, intensity: Float)
     val textSurfaces = listOf(background, highest, variant, surface(base.surfaceDim), surface(base.surfaceBright))
     val primary = readable(accent(if (dark) palette.darkAccent else palette.lightAccent), textSurfaces, dark)
     val secondary = readable(
-        accent(if (palette == ThemePalette.VEYARC) base.secondary else if (dark) palette.companion else lerp(palette.lightAccent, Color.Black, 0.15f)),
+        accent(
+            if (palette == ThemePalette.VEYARC) {
+                base.secondary
+            } else if (dark) {
+                palette.companion
+            } else {
+                lerp(palette.lightAccent, Color.Black, 0.15f)
+            },
+        ),
         textSurfaces,
         dark,
     )
     val tertiary = readable(
-        accent(if (palette == ThemePalette.VEYARC) base.tertiary else if (dark) lerp(palette.darkAccent, palette.companion, 0.5f) else palette.lightAccent),
+        accent(
+            if (palette == ThemePalette.VEYARC) {
+                base.tertiary
+            } else if (dark) {
+                lerp(palette.darkAccent, palette.companion, 0.5f)
+            } else {
+                palette.lightAccent
+            },
+        ),
         textSurfaces,
         dark,
     )

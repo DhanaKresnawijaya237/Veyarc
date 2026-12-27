@@ -145,11 +145,14 @@ class AssistantClient internal constructor(
                 val http = Request.Builder().url(url).header("Accept", "application/json").header("Accept-Encoding", "gzip").apply {
                     when {
                         discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> header("x-goog-api-key", apiKey)
+
                         discoveryProviderId == "azure-openai-responses" -> header("api-key", apiKey)
+
                         discoveryProtocol == AssistantProtocol.ANTHROPIC_MESSAGES && discoveryProviderId in listOf(null, "anthropic") -> {
                             header("x-api-key", apiKey)
                             header("anthropic-version", "2026-10-21")
                         }
+
                         else -> header("Authorization", "Bearer $apiKey")
                     }
                 }.get().build()

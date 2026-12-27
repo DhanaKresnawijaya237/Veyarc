@@ -55,18 +55,27 @@ internal object ProviderModelDiscovery {
                 val adaptive = types?.obj("adaptive")?.flag("supported") == true
                 val effort = caps.obj("effort")
                 val levelsSupported = listOf("LOW", "MEDIUM", "HIGH", "XHIGH", "MAX").filter { effort?.obj(it.lowercase())?.flag("supported") == true }
-                val choices = listOf("DEFAULT") + (if (types?.obj("disabled")?.flag("supported") == true) listOf("OFF") else emptyList()) + if (adaptive) levelsSupported else if (types?.obj("enabled")?.flag("supported") == true) listOf("ON") else emptyList()
+                val choices = listOf("DEFAULT") + (if (types?.obj("disabled")?.flag("supported") == true) listOf("OFF") else emptyList()) + if (adaptive) {
+                    levelsSupported
+                } else if (types?.obj("enabled")?.flag("supported") == true) {
+                    listOf("ON")
+                } else {
+                    emptyList()
+                }
                 model = model.copy(efforts = choices, effortValues = choices.filter { it != "DEFAULT" }.associateWith { it.lowercase() }, compatibility = AssistantCompatibility(adaptiveThinking = adaptive), reasoning = thinking?.flag("supported") == true)
             }
             model.also(AssistantModelConfig::validate)
         }.distinctBy { it.id }
         val next = when {
             protocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> root.text("nextPageToken")
+
             root.flag("has_more") == true -> requireNotNull(root.text("last_id"))
+
             providerId == "cloudflare-workers-ai" -> root.obj("result_info")?.let { info ->
                 val page = info.number("page") ?: 1
                 if (page < (info.number("total_pages") ?: page)) (page + 1).toString() else null
             }
+
             else -> null
         }
         return Page(models, next?.takeIf { it.isNotBlank() })

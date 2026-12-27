@@ -426,7 +426,17 @@ internal fun ConnectionEditor(existing: AssistantConnection?, busy: Boolean, new
                             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(value.name, style = MaterialTheme.typography.bodyLarge)
-                                    Text(if (!value.capabilitiesKnown) "Features not published" else if (value.vision) "Text and images" else "Text only", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        if (!value.capabilitiesKnown) {
+                                            "Features not published"
+                                        } else if (value.vision) {
+                                            "Text and images"
+                                        } else {
+                                            "Text only"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                                 if (value.id == model.id) Icon(Icons.Outlined.Check, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                             }
