@@ -13,9 +13,13 @@ import com.veyarc.model.WorkflowDocument
 import com.veyarc.model.WorkflowJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -344,26 +348,38 @@ class AssistantPreviewState(
         testingConnection = true
         connectionTestStatus = null
         val profiles = connections.connections.toList()
-        connectionTestResults = profiles.associate { it.id to "Waiting" }
+        connectionTestResults = profiles.associate { it.id to "Testing" }
         providerJob = requireNotNull(scope).launch {
+            suspend fun testProfile(profile: AssistantConnection): Boolean {
+                if (!testingConnection || generation != applyGeneration) return false
+                return try {
+                    val request = DeepSeekRequest.connectionTest(connection = profile)
+                    val bytes = providerCall(request)
+                    if (testingConnection && generation == applyGeneration) {
+                        val response = AssistantResponseCodec.decode(bytes, request.requestId, request.conversationId, request.baseSnapshotId)
+                        require(response.outcome == AssistantOutcome.EXPLANATION && response.text.length <= 512)
+                        connectionTestResults = connectionTestResults + (profile.id to "Connected")
+                        true
+                    } else {
+                        false
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (testingConnection && generation == applyGeneration) {
+                        connectionTestResults = connectionTestResults + (profile.id to "Not connected · ${(error as? DeepSeekException)?.reason?.message ?: "Test failed"}")
+                    }
+                    false
+                }
+            }
             try {
-                var connected = 0
-                for (profile in profiles) {
-                    if (!testingConnection || generation != applyGeneration) break
-                    connectionTestResults = connectionTestResults + (profile.id to "Testing")
-                    try {
-                        val request = DeepSeekRequest.connectionTest(connection = profile)
-                        val bytes = providerCall(request)
-                        if (testingConnection && generation == applyGeneration) {
-                            val response = AssistantResponseCodec.decode(bytes, request.requestId, request.conversationId, request.baseSnapshotId)
-                            require(response.outcome == AssistantOutcome.EXPLANATION && response.text.length <= 512)
-                            connected++
-                            connectionTestResults = connectionTestResults + (profile.id to "Connected")
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (testingConnection && generation == applyGeneration) connectionTestResults = connectionTestResults + (profile.id to "Not connected · ${(error as? DeepSeekException)?.reason?.message ?: "Test failed"}")
+                val connected = if (profiles.size <= 1) {
+                    profiles.count { testProfile(it) }
+                } else {
+                    coroutineScope {
+                        profiles.map { profile ->
+                            async(start = CoroutineStart.UNDISPATCHED) { testProfile(profile) }
+                        }.awaitAll().count { it }
                     }
                 }
                 if (testingConnection && generation == applyGeneration) connectionTestStatus = if (connected == profiles.size && profiles.size == 1) "Connected." else "$connected of ${profiles.size} connections ready."

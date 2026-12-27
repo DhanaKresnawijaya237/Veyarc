@@ -83,7 +83,7 @@ internal object AnthropicMessages {
                     put("thinking", buildJsonObject { put("type", "disabled") })
                 }
             }
-        }.toString().toByteArray(Charsets.UTF_8)
+        }.let(AssistantClient::encodeJsonUtf8)
     }
 
     fun decode(root: JsonObject, request: AssistantRequest): ByteArray {
@@ -111,7 +111,7 @@ internal object AnthropicMessages {
         require(root["error"] == null || root["error"] == JsonNull)
     }
 
-    fun read(input: InputStream, request: AssistantRequest, cancellation: DeepSeekCancellation): ByteArray {
+    fun read(input: InputStream, request: AssistantRequest, cancellation: DeepSeekCancellation, onProgress: () -> Unit = {}): ByteArray {
         val output = AssistantOutput(request)
         var started = false
         var stopped = false
@@ -120,7 +120,7 @@ internal object AnthropicMessages {
         var initialUsage: JsonObject? = null
         try {
             return AssistantSse.read(input, cancellation, DeepSeekStream.MAX_EVENT_BYTES) { name, payload ->
-                val event = AssistantClient.parseObject(payload.toByteArray(Charsets.UTF_8))
+                val event = AssistantClient.parseObject(payload)
                 val type = event.string("type")
                 require(name == null || name == type)
                 when (type) {
@@ -133,6 +133,7 @@ internal object AnthropicMessages {
                         require((message["content"] as JsonArray).isEmpty() && message["stop_reason"] == JsonNull)
                         started = true
                         initialUsage = message["usage"] as? JsonObject
+                        onProgress()
                     }
 
                     "content_block_start" -> {
@@ -142,6 +143,7 @@ internal object AnthropicMessages {
                         active = block.string("type").also { require(it in listOf("text", "thinking", "redacted_thinking")) }
                         if (active == "text") output.text(block.string("text"))
                         if (active == "thinking") output.thinking(block.string("thinking"))
+                        onProgress()
                     }
 
                     "content_block_delta" -> {
@@ -150,15 +152,22 @@ internal object AnthropicMessages {
                         when (delta.string("type")) {
                             "text_delta" -> {
                                 require(active == "text")
-                                output.text(delta.string("text"))
+                                val piece = delta.string("text")
+                                output.text(piece)
+                                if (piece.isNotEmpty()) onProgress()
                             }
 
                             "thinking_delta" -> {
                                 require(active == "thinking")
-                                output.thinking(delta.string("thinking"))
+                                val piece = delta.string("thinking")
+                                output.thinking(piece)
+                                if (piece.isNotEmpty()) onProgress()
                             }
 
-                            "signature_delta" -> require(active == "thinking")
+                            "signature_delta" -> {
+                                require(active == "thinking")
+                                if ((delta["signature"] as? JsonPrimitive)?.content?.isNotEmpty() == true) onProgress()
+                            }
 
                             else -> error("Unsupported delta")
                         }
@@ -167,6 +176,7 @@ internal object AnthropicMessages {
                     "content_block_stop" -> {
                         require(active != null && (event["index"] as JsonPrimitive).int == index)
                         active = null
+                        onProgress()
                     }
 
                     "message_delta" -> {
@@ -177,10 +187,12 @@ internal object AnthropicMessages {
                             require(!stopped && reason == JsonPrimitive("end_turn"))
                             stopped = true
                         }
+                        onProgress()
                     }
 
                     "message_stop" -> {
                         require(started && stopped && active == null)
+                        onProgress()
                         return@read output.finish()
                     }
 

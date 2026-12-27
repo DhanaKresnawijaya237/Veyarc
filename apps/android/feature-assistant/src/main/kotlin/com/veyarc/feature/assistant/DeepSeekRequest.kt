@@ -10,7 +10,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import okio.ByteString.Companion.toByteString
 import java.util.UUID
 
 @Serializable
@@ -70,32 +69,46 @@ object DeepSeekRequest {
                 put("editorBlockLabels", kotlinx.serialization.json.JsonObject(assistantStepNames(wireSnapshot["steps"] as? JsonArray).mapValues { JsonPrimitive(it.value) }))
             }
         }
-        require(selectedModel.vision || (attachments + history.flatMap { it.attachments }).all { it.images.isEmpty() })
-        val budget = if ((attachments + history.flatMap { it.attachments }).any { it.images.isNotEmpty() }) MAX_VISION_BYTES else MAX_BYTES
+        val hasImages = attachments.any { it.images.isNotEmpty() } || history.any { turn -> turn.attachments.any { it.images.isNotEmpty() } }
+        require(selectedModel.vision || !hasImages)
+        val budget = if (hasImages) MAX_VISION_BYTES else MAX_BYTES
         val system = message("system", systemPrompt)
         val user = userMessage(current.toString(), attachments)
         val selected = ArrayDeque<kotlinx.serialization.json.JsonObject>()
         var imageCount = attachments.sumOf { it.images.size }
         require(imageCount <= MAX_IMAGES)
-        var size = requestBody(listOf(system, user), MAX_OUTPUT_TOKENS, streaming, effort, selectedModel, profile).size
-        if (size > budget) throw DeepSeekException(DeepSeekFailure.REQUEST_TOO_LARGE)
-        // Keep the complete local chat. Only the oldest context falls outside the request byte budget.
-        for (turn in history.asReversed()) {
-            require(turn.prompt.isNotBlank() && turn.prompt.length <= AssistantPreviewState.MAX_PROMPT_LENGTH)
-            require(turn.response.conversationId == conversationId && turn.response.requestId != requestId)
-            // Reuse the strict envelope checks; send only reply prose, never old candidates.
-            AssistantResponseCodec.decode(AssistantResponseCodec.encode(turn.response), turn.response.requestId, conversationId, turn.response.baseSnapshotId)
-            val oldUser = userMessage(turn.prompt, turn.attachments)
-            val oldAssistant = message("assistant", turn.response.text)
-            val pairBytes = oldUser.toString().toByteArray(Charsets.UTF_8).size + oldAssistant.toString().toByteArray(Charsets.UTF_8).size + 2
-            val pairImages = turn.attachments.sumOf { it.images.size }
-            if (size + pairBytes > budget || imageCount + pairImages > MAX_IMAGES) break
-            size += pairBytes
-            imageCount += pairImages
-            selected.addFirst(oldAssistant)
-            selected.addFirst(oldUser)
+        if (history.isNotEmpty()) {
+            val emptyUser = message("user", "")
+            val overhead = requestBody(listOf(system, emptyUser), MAX_OUTPUT_TOKENS, streaming, effort, selectedModel, profile).size - AssistantClient.jsonUtf8Size(emptyUser)
+            var size = overhead + AssistantClient.jsonUtf8Size(user)
+            if (size > budget && requestBody(listOf(system, user), MAX_OUTPUT_TOKENS, streaming, effort, selectedModel, profile).size > budget) {
+                throw DeepSeekException(DeepSeekFailure.REQUEST_TOO_LARGE)
+            }
+            // Keep the complete local chat. Only the oldest context falls outside the request byte budget.
+            for (turn in history.asReversed()) {
+                require(turn.prompt.isNotBlank() && turn.prompt.length <= AssistantPreviewState.MAX_PROMPT_LENGTH)
+                require(turn.response.conversationId == conversationId && turn.response.requestId != requestId)
+                // Reuse the strict envelope checks; send only reply prose, never old candidates.
+                AssistantResponseCodec.validate(turn.response, turn.response.requestId, conversationId, turn.response.baseSnapshotId, checkCandidateTree = true)
+                turn.attachments.forEach { it.attachment.validate() }
+                val pairImages = turn.attachments.sumOf { it.images.size }
+                if (imageCount + pairImages > MAX_IMAGES) break
+                val oldUser = userMessage(turn.prompt, turn.attachments)
+                val oldAssistant = message("assistant", turn.response.text)
+                val pairBytes = AssistantClient.jsonUtf8Size(oldUser) + AssistantClient.jsonUtf8Size(oldAssistant) + 2
+                if (size + pairBytes > budget) break
+                size += pairBytes
+                imageCount += pairImages
+                selected.addFirst(oldAssistant)
+                selected.addFirst(oldUser)
+            }
         }
-        val bytes = requestBody(listOf(system) + selected + user, MAX_OUTPUT_TOKENS, streaming, effort, selectedModel, profile)
+        var bytes = requestBody(listOf(system) + selected + user, MAX_OUTPUT_TOKENS, streaming, effort, selectedModel, profile)
+        while (bytes.size > budget && selected.size >= 2) {
+            selected.removeFirst()
+            selected.removeFirst()
+            bytes = requestBody(listOf(system) + selected + user, MAX_OUTPUT_TOKENS, streaming, effort, selectedModel, profile)
+        }
         if (bytes.size > budget) throw DeepSeekException(DeepSeekFailure.REQUEST_TOO_LARGE)
         AssistantRequest(bytes, requestId, conversationId, baseSnapshotId, streaming, selectedModel.id, selectedModel.reasoning && effort != DeepSeekEffort.OFF, onThinking, onReply, profile)
     } catch (error: DeepSeekException) {
@@ -161,7 +174,7 @@ object DeepSeekRequest {
                                 add(
                                     buildJsonObject {
                                         put("type", "image_url")
-                                        put("image_url", buildJsonObject { put("url", "data:image/png;base64," + bytes.toByteString().base64()) })
+                                        put("image_url", buildJsonObject { put("url", encodePngDataUrl(bytes)) })
                                     },
                                 )
                             }
@@ -170,6 +183,45 @@ object DeepSeekRequest {
                 ),
             )
         }
+    }
+
+    private val DATA_PNG_PREFIX_BYTES = "data:image/png;base64,".toByteArray(Charsets.US_ASCII)
+    private val BASE64_BYTES = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toByteArray(Charsets.US_ASCII)
+
+    private fun encodePngDataUrl(bytes: ByteArray): String {
+        val encodedLen = ((bytes.size + 2) / 3) * 4
+        val prefixLen = DATA_PNG_PREFIX_BYTES.size
+        val outBytes = ByteArray(prefixLen + encodedLen)
+        System.arraycopy(DATA_PNG_PREFIX_BYTES, 0, outBytes, 0, prefixLen)
+        val table = BASE64_BYTES
+        var out = prefixLen
+        var i = 0
+        val end = bytes.size - (bytes.size % 3)
+        while (i < end) {
+            val n = ((bytes[i].toInt() and 0xFF) shl 16) or
+                ((bytes[i + 1].toInt() and 0xFF) shl 8) or
+                (bytes[i + 2].toInt() and 0xFF)
+            outBytes[out++] = table[(n ushr 18) and 0x3F]
+            outBytes[out++] = table[(n ushr 12) and 0x3F]
+            outBytes[out++] = table[(n ushr 6) and 0x3F]
+            outBytes[out++] = table[n and 0x3F]
+            i += 3
+        }
+        val rem = bytes.size - i
+        if (rem == 1) {
+            val n = (bytes[i].toInt() and 0xFF) shl 16
+            outBytes[out++] = table[(n ushr 18) and 0x3F]
+            outBytes[out++] = table[(n ushr 12) and 0x3F]
+            outBytes[out++] = '='.code.toByte()
+            outBytes[out] = '='.code.toByte()
+        } else if (rem == 2) {
+            val n = ((bytes[i].toInt() and 0xFF) shl 16) or ((bytes[i + 1].toInt() and 0xFF) shl 8)
+            outBytes[out++] = table[(n ushr 18) and 0x3F]
+            outBytes[out++] = table[(n ushr 12) and 0x3F]
+            outBytes[out++] = table[(n ushr 6) and 0x3F]
+            outBytes[out] = '='.code.toByte()
+        }
+        return String(outBytes, Charsets.ISO_8859_1)
     }
 
     private val systemPrompt: String by lazy {

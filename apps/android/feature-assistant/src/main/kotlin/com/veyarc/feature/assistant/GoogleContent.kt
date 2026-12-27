@@ -78,42 +78,50 @@ internal object GoogleContent {
                 }
             },
         )
-    }.toString().toByteArray(Charsets.UTF_8)
+    }.let(AssistantClient::encodeJsonUtf8)
 
-    private fun consume(root: JsonObject, request: AssistantRequest, output: AssistantOutput): Boolean {
+    private fun consume(root: JsonObject, request: AssistantRequest, output: AssistantOutput, onProgress: () -> Unit = {}): Boolean {
         require(root["error"] == null)
         val feedback = root["promptFeedback"] as? JsonObject
         require(feedback?.get("blockReason") == null)
         root["modelVersion"]?.let { require(AssistantClient.validWireModel((it as JsonPrimitive).content, request)) }
         val candidate = (root["candidates"] as JsonArray).single() as JsonObject
         require(candidate["index"] == null || candidate["index"] == JsonPrimitive(0))
+        var progressed = false
         (candidate["content"] as? JsonObject)?.let { content ->
             require(content["role"] == null || content["role"] == JsonPrimitive("model"))
             for (value in content["parts"] as JsonArray) {
                 val part = value as JsonObject
                 require(part.keys.all { it in listOf("text", "thought", "thoughtSignature") })
                 val text = part.string("text")
+                if (text.isNotEmpty()) progressed = true
                 if ((part["thought"] as? JsonPrimitive)?.booleanOrNull == true) output.thinking(text) else output.text(text)
             }
         }
         val reason = candidate["finishReason"]
         require(reason == null || reason == JsonPrimitive("STOP"))
-        request.captureUsage(root["usageMetadata"] as? JsonObject)
-        return reason == JsonPrimitive("STOP")
+        val usage = root["usageMetadata"] as? JsonObject
+        if (usage != null) {
+            request.captureUsage(usage)
+            progressed = true
+        }
+        val finished = reason == JsonPrimitive("STOP")
+        if (progressed || finished) onProgress()
+        return finished
     }
     fun decode(root: JsonObject, request: AssistantRequest): ByteArray {
         val output = AssistantOutput(request)
         require(consume(root, request, output))
         return output.finish()
     }
-    fun read(input: InputStream, request: AssistantRequest, cancellation: DeepSeekCancellation): ByteArray {
+    fun read(input: InputStream, request: AssistantRequest, cancellation: DeepSeekCancellation, onProgress: () -> Unit = {}): ByteArray {
         val output = AssistantOutput(request)
         var responseId: JsonPrimitive? = null
         var model: JsonPrimitive? = null
         try {
             return AssistantSse.read(input, cancellation, DeepSeekStream.MAX_EVENT_BYTES) { name, payload ->
                 require(name == null || name == "message")
-                val root = AssistantClient.parseObject(payload.toByteArray(Charsets.UTF_8))
+                val root = AssistantClient.parseObject(payload)
                 (root["responseId"] as? JsonPrimitive)?.let {
                     require(responseId == null || responseId == it)
                     responseId = it
@@ -122,7 +130,7 @@ internal object GoogleContent {
                     require(model == null || model == it)
                     model = it
                 }
-                if (consume(root, request, output)) output.finish() else null
+                if (consume(root, request, output, onProgress)) output.finish() else null
             }
         } finally {
             output.publish()

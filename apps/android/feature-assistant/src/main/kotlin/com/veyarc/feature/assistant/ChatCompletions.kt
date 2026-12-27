@@ -98,6 +98,6 @@ internal object ChatCompletions {
             }
             if (model.jsonOutput) put("response_format", buildJsonObject { put("type", "json_object") })
             put("stream", streaming)
-        }.toString().toByteArray(Charsets.UTF_8)
+        }.let(AssistantClient::encodeJsonUtf8)
     }
 }

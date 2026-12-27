@@ -19,8 +19,8 @@ class AssistantRequest internal constructor(
     private val onReply: ((String) -> Unit)? = null,
     val connection: AssistantConnection = AssistantConnection.deepSeek(),
 ) {
-    internal val protocol: AssistantProtocol get() = connection.protocolFor(connection.models.first { it.id == modelId })
-    internal val strictDeepSeek: Boolean get() = protocol == AssistantProtocol.DEEPSEEK
+    internal val protocol: AssistantProtocol = connection.protocolFor(connection.models.first { it.id == modelId })
+    internal val strictDeepSeek: Boolean = protocol == AssistantProtocol.DEEPSEEK
 
     @Volatile internal var latestReply: String = ""
         private set
@@ -32,6 +32,7 @@ class AssistantRequest internal constructor(
         private set
 
     internal fun captureUsage(fields: kotlinx.serialization.json.JsonObject?) {
+        if (fields == null) return
         decodeTokenUsage(fields, protocol)?.let { latestUsage = it }
     }
 
