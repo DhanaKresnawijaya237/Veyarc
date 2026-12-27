@@ -169,19 +169,26 @@ internal class WorkflowAssetBlobStore(
 
     fun collectGarbage(limit: Int = DEFAULT_MAINTENANCE_LIMIT): Int = synchronized(STORE_LOCK) {
         require(limit > 0) { "Garbage-collection limit must be positive" }
+        val dao = database.workflowAssetDao()
+        val candidates = dao.listUnreferencedBlobs(limit)
+        if (candidates.isEmpty()) return@synchronized 0
+        val filesToDelete = mutableListOf<String>()
         var deleted = 0
-        database.workflowAssetDao().listUnreferencedBlobs(limit).forEach { blob ->
-            if (database.workflowAssetDao().countBlobReferences(blob.blobKey) == 0) {
-                database.workflowAssetDao().findPreview(blob.blobKey)?.let { preview ->
-                    files.delete(preview.encryptedFileName)
+        database.runInTransaction {
+            val previewsByBlobKey = candidates
+                .map(AssetBlobEntity::blobKey)
+                .chunked(BATCH_QUERY_SIZE)
+                .flatMap(dao::findPreviews)
+                .associateBy(AssetPreviewEntity::blobKey)
+            candidates.forEach { blob ->
+                if (dao.deleteBlobIfUnreferenced(blob.blobKey) == 1) {
+                    previewsByBlobKey[blob.blobKey]?.let { filesToDelete += it.encryptedFileName }
+                    filesToDelete += blob.encryptedFileName
+                    deleted++
                 }
-                files.delete(blob.encryptedFileName)
-                check(database.workflowAssetDao().deleteBlobIfUnreferenced(blob.blobKey) == 1) {
-                    "Could not remove unreferenced asset metadata"
-                }
-                deleted++
             }
         }
+        filesToDelete.forEach(files::delete)
         deleted
     }
 
@@ -189,21 +196,32 @@ internal class WorkflowAssetBlobStore(
         require(maxEntries > 0) { "Maintenance limit must be positive" }
         val dao = database.workflowAssetDao()
         val collected = collectGarbage(maxEntries)
-        val missingReferenced = dao.listBlobsForMaintenance(maxEntries).count { blob ->
+        val blobs = dao.listBlobsForMaintenance(maxEntries)
+        val blobsByKey = blobs.associateBy(AssetBlobEntity::blobKey)
+        val missingReferenced = blobs.count { blob ->
             !files.exists(blob.encryptedFileName) && dao.countBlobReferences(blob.blobKey) > 0
         }
-        var invalidPreviews = 0
-        dao.listPreviewsForMaintenance(maxEntries).forEach { preview ->
-            val blob = dao.findBlob(preview.blobKey)
-            val invalid = blob == null ||
+        val invalidPreviewList = dao.listPreviewsForMaintenance(maxEntries).filter { preview ->
+            val blob = blobsByKey[preview.blobKey] ?: dao.findBlob(preview.blobKey)
+            blob == null ||
                 preview.formatVersion != ASSET_BLOB_FORMAT_VERSION ||
                 preview.widthPx !in 1..blob.widthPx ||
                 preview.heightPx !in 1..blob.heightPx ||
                 !files.exists(preview.encryptedFileName)
-            if (invalid) {
-                if (files.exists(preview.encryptedFileName)) files.delete(preview.encryptedFileName)
-                if (dao.deletePreview(preview.blobKey) == 1) invalidPreviews++
+        }
+        val invalidPreviews = if (invalidPreviewList.isEmpty()) {
+            0
+        } else {
+            var removed = 0
+            database.runInTransaction {
+                invalidPreviewList.forEach { preview ->
+                    if (dao.deletePreview(preview.blobKey) == 1) removed++
+                }
             }
+            invalidPreviewList.forEach { preview ->
+                if (files.exists(preview.encryptedFileName)) files.delete(preview.encryptedFileName)
+            }
+            removed
         }
         var orphanedFiles = 0
         files.listCommittedFileNames(maxEntries).forEach { fileName ->
@@ -276,6 +294,7 @@ internal class WorkflowAssetBlobStore(
         private const val STORED_TEMPLATE_MIME_TYPE = "application/vnd.veyarc.template"
         private const val PREVIEW_MAX_EDGE_PX = 320
         private const val DEFAULT_MAINTENANCE_LIMIT = 256
+        private const val BATCH_QUERY_SIZE = 500
         private val BLOB_FILE_PATTERN = Regex("blob-[0-9a-f]{64}\\.wfenc")
         private val PREVIEW_FILE_PATTERN = Regex("preview-[0-9a-f]{64}\\.wfenc")
 

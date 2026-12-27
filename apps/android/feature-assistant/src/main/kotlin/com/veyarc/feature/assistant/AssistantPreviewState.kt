@@ -303,6 +303,7 @@ class AssistantPreviewState(
         private set
     private var blockingWrites by mutableStateOf(0)
     private val savedIds = mutableSetOf<String>()
+    private val backfilledRequestIds = mutableSetOf<String>()
     private var historyVersions: Map<String, String> = emptyMap()
 
     // One ordered writer prevents an older composer save from replacing a newer sent turn.
@@ -1132,10 +1133,22 @@ class AssistantPreviewState(
         }
         enqueue(blocksChanges) {
             val create = chat.id !in savedIds
+            val usageEntry = chat.turns.lastOrNull()?.let(::usageEntry)
             withContext(Dispatchers.IO) {
                 repository.save(encode(chat), create)
-                chat.turns.lastOrNull()?.let(::recordUsage)
+                if (usageEntry != null) {
+                    usageRepository?.record(
+                        usageEntry.requestId,
+                        usageEntry.providerId,
+                        usageEntry.providerName,
+                        usageEntry.modelId,
+                        usageEntry.modelName,
+                        usageEntry.atMs,
+                        usageEntry.usage,
+                    )
+                }
             }
+            if (usageEntry != null && usageRepository != null) backfilledRequestIds.add(usageEntry.requestId)
             savedIds.add(chat.id)
             onSaved()
         }
@@ -1170,17 +1183,36 @@ class AssistantPreviewState(
         ) { "Chat write queue is full" }
     }
 
-    private fun recordUsage(turn: PreviewTurn) {
-        if (!turn.provider || turn.status != PreviewReplyStatus.COMPLETE) return
+    private fun usageEntry(turn: PreviewTurn): com.veyarc.data.storage.AssistantUsageEntry? {
+        if (!turn.provider || turn.status != PreviewReplyStatus.COMPLETE) return null
         val providerId = turn.providerId ?: connections.connections.firstOrNull { it.id == turn.connectionId }?.catalogProviderId ?: "custom:${turn.connectionId}"
-        usageRepository?.record(turn.requestId, providerId, turn.providerName, turn.modelId, turn.modelName, turn.createdAtMs, turn.usage)
+        return com.veyarc.data.storage.AssistantUsageEntry(
+            requestId = turn.requestId,
+            providerId = providerId,
+            providerName = turn.providerName,
+            modelId = turn.modelId,
+            modelName = turn.modelName,
+            atMs = turn.createdAtMs,
+            usage = turn.usage,
+        )
     }
 
     private fun backfillUsage() {
-        if (usageRepository == null || !connectionsReady || isLoading) return
-        val completed = conversations.flatMap { it.turns }.filter { it.provider && it.status == PreviewReplyStatus.COMPLETE }.distinctBy { it.requestId }
-        if (completed.isEmpty()) return
-        enqueue(blocksChanges = false) { withContext(Dispatchers.IO) { completed.forEach(::recordUsage) } }
+        val usage = usageRepository ?: return
+        if (!connectionsReady || isLoading) return
+        val entries = conversations.asSequence()
+            .flatMap { it.turns.asSequence() }
+            .filter { it.provider && it.status == PreviewReplyStatus.COMPLETE && it.requestId !in backfilledRequestIds }
+            .distinctBy { it.requestId }
+            .mapNotNull(::usageEntry)
+            .toList()
+        if (entries.isEmpty()) return
+        enqueue(blocksChanges = false) {
+            val pending = entries.filter { it.requestId !in backfilledRequestIds }
+            if (pending.isEmpty()) return@enqueue
+            withContext(Dispatchers.IO) { usage.recordAll(pending) }
+            pending.forEach { backfilledRequestIds.add(it.requestId) }
+        }
     }
 
     private fun updateLast(transform: (PreviewTurn) -> PreviewTurn) = update { chat ->

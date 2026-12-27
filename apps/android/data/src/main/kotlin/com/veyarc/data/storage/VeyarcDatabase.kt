@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatEntity::class,
         AssistantUsageEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = false,
 )
 internal abstract class VeyarcDatabase : RoomDatabase() {
@@ -30,6 +30,13 @@ internal abstract class VeyarcDatabase : RoomDatabase() {
     abstract fun assistantUsageDao(): AssistantUsageDao
 
     companion object {
+        @Volatile
+        private var sharedInstance: VeyarcDatabase? = null
+
+        internal fun shared(context: Context): VeyarcDatabase = sharedInstance ?: synchronized(this) {
+            sharedInstance ?: create(context).also { sharedInstance = it }
+        }
+
         fun create(context: Context): VeyarcDatabase = Room.databaseBuilder(
             context.applicationContext,
             VeyarcDatabase::class.java,
@@ -46,6 +53,7 @@ internal abstract class VeyarcDatabase : RoomDatabase() {
             MIGRATION_9_10,
             MIGRATION_10_11,
             MIGRATION_11_12,
+            MIGRATION_12_13,
         ).build()
 
         internal val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -192,6 +200,18 @@ internal abstract class VeyarcDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS assistant_usage (requestId TEXT NOT NULL PRIMARY KEY, providerId TEXT NOT NULL, providerName TEXT NOT NULL, modelId TEXT NOT NULL, modelName TEXT NOT NULL, atMs INTEGER NOT NULL, input INTEGER, output INTEGER, cached INTEGER, cacheWrite INTEGER, reasoning INTEGER)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_assistant_usage_providerId_modelId ON assistant_usage(providerId, modelId)")
+            }
+        }
+
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_run_records_startedAtMs_runId ON run_records(startedAtMs, runId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_run_records_status_startedAtMs_finishedAtMs ON run_records(status, startedAtMs, finishedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_run_records_finishedAtMs_startedAtMs ON run_records(finishedAtMs, startedAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_workflow_revisions_encryptedFileName ON workflow_revisions(encryptedFileName)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_revision_assets_workflowId_assetId_revision ON revision_assets(workflowId, assetId, revision)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_chat_conversations_scopeId ON chat_conversations(scopeId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_assistant_usage_atMs ON assistant_usage(atMs)")
             }
         }
 
