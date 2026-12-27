@@ -125,10 +125,7 @@ object AssistantCandidateValidator {
         }
     }
 
-    internal fun baseDraft(snapshot: AssistantContextSnapshot): AssistantDraftContext {
-        snapshot.validate()
-        return WorkflowJson.decodeStrict(AssistantDraftContext.serializer(), snapshot.json)
-    }
+    internal fun baseDraft(snapshot: AssistantContextSnapshot): AssistantDraftContext = snapshot.validateAndDecode()
 
     internal fun expectedRevision(draft: AssistantDraftContext): Int = Math.addExact(maxOf(draft.lastSavedRevision ?: 0, draft.latestKnownRevision ?: 0), 1)
     private fun allowedPackages(draft: AssistantDraftContext): List<PackageName> = draft.allowedPackagesText.split(',', '\n', ' ', '\t').map(String::trim).filter(String::isNotEmpty).distinct().map(::PackageName)

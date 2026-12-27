@@ -1,11 +1,18 @@
 package com.veyarc.feature.assistant
 
+import com.veyarc.model.VariableDeclaration
 import com.veyarc.model.WorkflowJson
+import com.veyarc.model.WorkflowStep
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.lang.ref.SoftReference
 
 enum class AssistantReviewStatus(val label: String) {
     READY("Ready for review"),
@@ -18,6 +25,41 @@ data class AssistantValueChange(val label: String, val before: String?, val afte
 
 /** Derived locally, never persisted or supplied by the provider. No mutation or execution capability. */
 object AssistantProposalReview {
+    private const val BASE_CACHE_MAX_ENTRIES = 4
+    private val variablesSerializer = MapSerializer(String.serializer(), VariableDeclaration.serializer())
+    private val stepsSerializer = ListSerializer(WorkflowStep.serializer())
+
+    private data class BaseReviewData(
+        val snapshot: AssistantContextSnapshot,
+        val beforeName: JsonPrimitive,
+        val beforeVariables: JsonElement,
+        val oldBlocks: Map<String, Block>,
+    )
+
+    private val baseReviewCache = object : LinkedHashMap<String, SoftReference<BaseReviewData>>(BASE_CACHE_MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SoftReference<BaseReviewData>>?): Boolean = size > BASE_CACHE_MAX_ENTRIES
+    }
+
+    private fun baseReviewData(base: AssistantContextSnapshot): BaseReviewData {
+        synchronized(baseReviewCache) {
+            val cached = baseReviewCache[base.snapshotId]?.get()
+            if (cached != null && (cached.snapshot === base || cached.snapshot == base)) {
+                return cached
+            }
+        }
+        val draft = AssistantCandidateValidator.baseDraft(base)
+        val beforeName = JsonPrimitive(draft.name.trim())
+        val beforeVariables = WorkflowJson.format.encodeToJsonElement(variablesSerializer, draft.variables)
+        val beforeSteps = WorkflowJson.format.encodeToJsonElement(stepsSerializer, draft.steps) as JsonArray
+        val built = BaseReviewData(base, beforeName, beforeVariables, blocks(beforeSteps))
+        if (base.snapshotId.isNotEmpty()) {
+            synchronized(baseReviewCache) {
+                baseReviewCache[base.snapshotId] = SoftReference(built)
+            }
+        }
+        return built
+    }
+
     fun status(base: AssistantContextSnapshot?, current: AssistantContextCapture, proposal: AssistantProposalCheck, dismissed: Boolean): AssistantReviewStatus = when {
         dismissed -> AssistantReviewStatus.DISMISSED
         !proposal.isValid || base == null -> AssistantReviewStatus.INVALID
@@ -27,38 +69,58 @@ object AssistantProposalReview {
 
     fun changes(base: AssistantContextSnapshot, proposal: AssistantProposalCheck): List<AssistantValueChange> {
         require(proposal.isValid)
-        val draft = AssistantCandidateValidator.baseDraft(base)
-        val before = WorkflowJson.format.parseToJsonElement(WorkflowJson.encodeCanonical(AssistantDraftContext.serializer(), draft.copy(name = draft.name.trim()))).jsonObject
         val after = WorkflowJson.format.parseToJsonElement(requireNotNull(proposal.candidateJson)).jsonObject
+        return changes(base, proposal, after)
+    }
+
+    internal fun changes(base: AssistantContextSnapshot, proposal: AssistantProposalCheck, after: JsonObject): List<AssistantValueChange> {
+        require(proposal.isValid)
+        val baseData = baseReviewData(base)
         return buildList {
-            values("Workflow name", before["name"], after["name"], this)
-            values("Variables", before["variables"], after["variables"], this)
+            values("Workflow name", baseData.beforeName, after["name"], this)
+            values("Variables", baseData.beforeVariables, after["variables"], this)
             proposal.imageAdditions.forEach { addition ->
                 val crop = addition.crop
                 add(AssistantValueChange(if (addition.purpose == AssistantImagePurpose.BACKGROUND) "Background image" else "Cropped image", null, "${addition.name} · ${if (addition.purpose == AssistantImagePurpose.BACKGROUND) "Full image" else "Crop ${(crop.width * 100).toInt()}% × ${(crop.height * 100).toInt()}%"}"))
             }
-            val old = blocks(before.getValue("steps") as JsonArray)
+            val old = baseData.oldBlocks
             val new = blocks(after.getValue("steps") as JsonArray)
-            val common = old.keys intersect new.keys
-            for (id in old.keys + new.keys) {
-                val a = old[id]
+            // Pre-compute sibling positions among common blocks staying under the same parent in O(N).
+            val oldSiblingPos = HashMap<String, Int>(old.size)
+            val oldCounts = HashMap<String, Int>()
+            for ((id, a) in old) {
                 val b = new[id]
-                when {
-                    a == null -> add(AssistantValueChange("Added block $id at ${b!!.path}", null, b.fields.toString()))
-
-                    b == null -> add(AssistantValueChange("Removed block $id at ${a.path}", a.fields.toString(), null))
-
-                    else -> {
-                        // Ignore index shifts caused only by added/removed siblings.
-                        // ponytail: scan at most 200 blocks; group sibling orders if this bound grows.
-                        val sameList = common.filter { old.getValue(it).parent == a.parent && new.getValue(it).parent == b.parent }.toSet()
-                        val oldOrder = old.keys.filter { it in sameList }
-                        val newOrder = new.keys.filter { it in sameList }
-                        if (a.parent != b.parent || (a.index != b.index && oldOrder.indexOf(id) != newOrder.indexOf(id))) {
-                            add(AssistantValueChange("Moved block $id", a.path, b.path))
-                        }
-                        values("Block $id at ${b.path}", a.fields, b.fields, this)
+                if (b != null && a.parent == b.parent) {
+                    val pos = oldCounts[a.parent] ?: 0
+                    oldSiblingPos[id] = pos
+                    oldCounts[a.parent] = pos + 1
+                }
+            }
+            val newSiblingPos = HashMap<String, Int>(new.size)
+            val newCounts = HashMap<String, Int>()
+            for ((id, b) in new) {
+                val a = old[id]
+                if (a != null && a.parent == b.parent) {
+                    val pos = newCounts[b.parent] ?: 0
+                    newSiblingPos[id] = pos
+                    newCounts[b.parent] = pos + 1
+                }
+            }
+            for ((id, a) in old) {
+                val b = new[id]
+                if (b == null) {
+                    add(AssistantValueChange("Removed block $id at ${a.path}", canonicalize(a.fields).toString(), null))
+                } else {
+                    // Ignore index shifts caused only by added/removed siblings.
+                    if (a.parent != b.parent || (a.index != b.index && oldSiblingPos[id] != newSiblingPos[id])) {
+                        add(AssistantValueChange("Moved block $id", a.path, b.path))
                     }
+                    values("Block $id at ${b.path}", a.fields, b.fields, this)
+                }
+            }
+            for ((id, b) in new) {
+                if (!old.containsKey(id)) {
+                    add(AssistantValueChange("Added block $id at ${b.path}", null, b.fields.toString()))
                 }
             }
         }
@@ -94,7 +156,23 @@ object AssistantProposalReview {
         if (before is JsonObject && after is JsonObject) {
             (before.keys + after.keys).sorted().forEach { key -> values("$path / $key", before[key], after[key], changes) }
         } else {
-            changes.add(AssistantValueChange(path, before?.toString(), after?.toString()))
+            changes.add(AssistantValueChange(path, before?.let(::canonicalize)?.toString(), after?.toString()))
         }
+    }
+
+    private fun canonicalize(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> {
+            val ordered = LinkedHashMap<String, JsonElement>(element.size)
+            element["type"]?.let { ordered["type"] = canonicalize(it) }
+            element.keys
+                .filterNot { it == "type" }
+                .sorted()
+                .forEach { key -> ordered[key] = canonicalize(element.getValue(key)) }
+            JsonObject(ordered)
+        }
+
+        is JsonArray -> JsonArray(element.map(::canonicalize))
+
+        is JsonPrimitive -> element
     }
 }

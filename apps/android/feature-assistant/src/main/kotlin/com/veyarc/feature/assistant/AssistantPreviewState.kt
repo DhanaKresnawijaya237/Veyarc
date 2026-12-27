@@ -772,13 +772,21 @@ class AssistantPreviewState(
     val supportsApply: Boolean get() = applyCandidate != null
 
     fun canApply(turn: PreviewTurn): Boolean {
+        if (!canApplyBasics(turn)) return false
+        if (runCatching { AssistantProposalReview.changes(requireNotNull(turn.baseSnapshot), requireNotNull(turn.proposal)).isEmpty() }.getOrDefault(true)) return false
+        return matchesCurrentBinding(turn, previewContext())
+    }
+
+    internal fun canApply(turn: PreviewTurn, current: AssistantContextCapture, hasChanges: Boolean): Boolean = hasChanges && canApplyBasics(turn) && matchesCurrentBinding(turn, current)
+
+    private fun canApplyBasics(turn: PreviewTurn): Boolean {
         if (!canChange || !isOpen || applyCandidate == null || isResponding) return false
         if (turn.status != PreviewReplyStatus.COMPLETE || turn.proposalDismissed || turn.applyState != ProposalApplyState.NONE || turn.proposal?.isValid != true || turn.localBindingId == null) return false
         if (turn.proposal.imageAdditions.isNotEmpty() && applyImageCandidate == null) return false
-        if (runCatching { AssistantProposalReview.changes(requireNotNull(turn.baseSnapshot), requireNotNull(turn.proposal)).isEmpty() }.getOrDefault(true)) return false
-        val current = previewContext()
-        return current.error == null && current.snapshot == turn.baseSnapshot && current.localBindingId == turn.localBindingId
+        return true
     }
+
+    private fun matchesCurrentBinding(turn: PreviewTurn, current: AssistantContextCapture): Boolean = current.error == null && current.snapshot == turn.baseSnapshot && current.localBindingId == turn.localBindingId
 
     fun applyProposal(turnId: String) {
         val chat = conversation ?: return
