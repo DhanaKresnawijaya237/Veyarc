@@ -13,6 +13,7 @@ import com.veyarc.model.Condition
 import com.veyarc.model.ImageAbsentCondition
 import com.veyarc.model.ImageMatchMode
 import com.veyarc.model.ImagePresentCondition
+import com.veyarc.model.NormalizedCoordinate
 import com.veyarc.model.NormalizedRect
 import com.veyarc.model.PixelColorCondition
 import com.veyarc.model.VariableName
@@ -92,6 +93,8 @@ class VisualConditionEvaluator(
     private val runtimeImages = mutableMapOf<VariableName, RgbaTemplate>()
     private val runtimeCaptureRegions = mutableMapOf<VariableName, NormalizedRect>()
     private var runtimeImageBytes = 0L
+    private var cachedFrameGeneration = EphemeralScreenFrame.UNTRACKED_FRAME_GENERATION
+    private val observationCache = HashMap<ObservationCacheKey, ConditionObservation>()
 
     @Volatile private var closed = false
 
@@ -113,6 +116,9 @@ class VisualConditionEvaluator(
 
             is ImagePresentCondition -> evaluateImage(
                 template = requireTemplate(condition.assetId, condition.capturedImage),
+                assetId = condition.assetId,
+                capturedImage = condition.capturedImage,
+                capturedBackground = condition.capturedBackground,
                 region = condition.region,
                 threshold = condition.matchThreshold,
                 present = true,
@@ -122,6 +128,9 @@ class VisualConditionEvaluator(
 
             is ImageAbsentCondition -> evaluateImage(
                 template = requireTemplate(condition.assetId, condition.capturedImage),
+                assetId = condition.assetId,
+                capturedImage = condition.capturedImage,
+                capturedBackground = condition.capturedBackground,
                 region = condition.region,
                 threshold = condition.matchThreshold,
                 present = false,
@@ -131,6 +140,9 @@ class VisualConditionEvaluator(
 
             is CapturedImageCondition -> evaluateImage(
                 template = requireCapture(condition.name),
+                assetId = null,
+                capturedImage = condition.name,
+                capturedBackground = null,
                 region = condition.region,
                 threshold = condition.matchThreshold,
                 present = condition.present,
@@ -149,13 +161,25 @@ class VisualConditionEvaluator(
         checkCancellation()
         check(!closed) { "Visual evaluator is closed" }
         validateCaptureSource(condition)
-        return evaluateImage(requireTemplate(condition.assetId, condition.capturedImage), condition.region, condition.matchThreshold, true, condition.matchMode, requireFit = true, findBest = true)
+        return evaluateImage(
+            template = requireTemplate(condition.assetId, condition.capturedImage),
+            assetId = condition.assetId,
+            capturedImage = condition.capturedImage,
+            capturedBackground = condition.capturedBackground,
+            region = condition.region,
+            threshold = condition.matchThreshold,
+            present = true,
+            matchMode = condition.matchMode,
+            requireFit = true,
+            findBest = true,
+        )
     }
 
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
+        clearObservationCache()
         runtimeImages.values.forEach(RgbaTemplate::clear)
         runtimeImages.clear()
         runtimeCaptureRegions.clear()
@@ -180,6 +204,7 @@ class VisualConditionEvaluator(
             runtimeImages.put(name, replacement)?.clear()
             runtimeCaptureRegions[name] = region
             runtimeImageBytes = nextBytes
+            clearObservationCache()
             replacement = null
         } finally {
             replacement?.clear()
@@ -189,6 +214,7 @@ class VisualConditionEvaluator(
 
     @Synchronized
     override fun releaseCapturedImages(names: Set<VariableName>) {
+        if (names.isNotEmpty()) clearObservationCache()
         names.forEach { name ->
             runtimeCaptureRegions.remove(name)
             runtimeImages.remove(name)?.let { image ->
@@ -196,6 +222,11 @@ class VisualConditionEvaluator(
                 image.clear()
             }
         }
+    }
+
+    private fun clearObservationCache() {
+        cachedFrameGeneration = EphemeralScreenFrame.UNTRACKED_FRAME_GENERATION
+        observationCache.clear()
     }
 
     private fun validateCaptureSource(condition: Condition) {
@@ -214,10 +245,32 @@ class VisualConditionEvaluator(
         ?: assetId?.let(templateSource::templateFor)
         ?: throw VisualConditionEvaluationException("Choose a saved or captured target image.")
 
-    private fun withSearchPixels(area: ScreenCaptureArea, block: (Int, Int, FramePixelBounds, ByteArray) -> ConditionObservation): ConditionObservation {
+    private fun withObservedFrame(
+        area: ScreenCaptureArea,
+        cacheKey: (Int, Int, FramePixelBounds) -> ObservationCacheKey?,
+        block: (Int, Int, FramePixelBounds, ByteArray) -> ConditionObservation,
+    ): ConditionObservation {
         val frame = requireFrame(area)
         return try {
-            frame.withRgbaBytes { block(frame.widthPx, frame.heightPx, frame.capturedBounds, it) }
+            checkCancellation()
+            val generation = frame.frameGeneration
+            val key = if (generation > 0L) cacheKey(frame.widthPx, frame.heightPx, frame.capturedBounds) else null
+            if (key != null) {
+                if (generation != cachedFrameGeneration) {
+                    observationCache.clear()
+                    cachedFrameGeneration = generation
+                } else {
+                    observationCache[key]?.let { return it }
+                }
+            } else if (cachedFrameGeneration > 0L) {
+                clearObservationCache()
+            }
+            val observation = frame.withRgbaBytes { block(frame.widthPx, frame.heightPx, frame.capturedBounds, it) }
+            if (key != null) {
+                if (observationCache.size >= MAX_OBSERVATION_CACHE_ENTRIES) observationCache.clear()
+                observationCache[key] = observation
+            }
+            observation
         } finally {
             frame.close()
         }
@@ -231,48 +284,87 @@ class VisualConditionEvaluator(
 
     private fun evaluatePixelColor(condition: PixelColorCondition): ConditionObservation {
         val area = condition.region?.let { ScreenCaptureArea.Region(it) } ?: ScreenCaptureArea.Pixel(condition.point)
-        return withSearchPixels(area) { width, height, capturedBounds, bytes ->
+        val canCache = condition.capturedBackground == null
+        return withObservedFrame(
+            area = area,
+            cacheKey = { width, height, capturedBounds ->
+                if (canCache) {
+                    ObservationCacheKey.PixelColor(
+                        point = condition.point,
+                        expectedArgb = condition.expectedArgb,
+                        tolerance = condition.tolerance,
+                        region = condition.region,
+                        widthPx = width,
+                        heightPx = height,
+                        capturedBounds = capturedBounds,
+                    )
+                } else {
+                    null
+                }
+            },
+        ) { width, height, capturedBounds, bytes ->
             val bounds = (
                 condition.region?.let { FramePixelBounds.from(it, width, height) }
                     ?: FramePixelBounds.pixel(condition.point, width, height)
                 ).relativeTo(capturedBounds)
-            val expected = argbColor(condition.expectedArgb)
-            val match = run {
-                var bestDifference = 256
-                var bestOffset = 0
-                search@ for (y in bounds.top until bounds.bottomExclusive) {
-                    checkCancellation()
-                    var nextOffset = rgbaOffset(bounds.left, y, capturedBounds.width)
-                    val end = rgbaOffset(bounds.rightExclusive, y, capturedBounds.width)
-                    while (nextOffset < end) {
-                        val offset = nextOffset
-                        nextOffset += BYTES_PER_PIXEL
-                        var difference = abs(channelValue(bytes, offset) - expected.red)
-                        if (difference >= bestDifference) continue
-                        difference = maxOf(difference, abs(channelValue(bytes, offset + 1) - expected.green))
-                        if (difference >= bestDifference) continue
-                        difference = maxOf(difference, abs(channelValue(bytes, offset + 2) - expected.blue))
-                        if (difference >= bestDifference) continue
-                        difference = maxOf(difference, abs(channelValue(bytes, offset + 3) - expected.alpha))
-                        if (difference >= bestDifference) continue
-                        bestDifference = difference
-                        bestOffset = offset
-                        // Only an exact colour can prove there is no better pixel later in the area.
-                        if (difference == 0) break@search
+            val er = ((condition.expectedArgb shr 16) and 0xFF).toInt()
+            val eg = ((condition.expectedArgb shr 8) and 0xFF).toInt()
+            val eb = (condition.expectedArgb and 0xFF).toInt()
+            val ea = ((condition.expectedArgb shr 24) and 0xFF).toInt()
+            val rowStrideBytes = capturedBounds.width * BYTES_PER_PIXEL
+            val rowLengthBytes = bounds.width * BYTES_PER_PIXEL
+            var rowStart = rgbaOffset(bounds.left, bounds.top, capturedBounds.width)
+            var bestDifference = 256
+            var bestOffset = rowStart
+            var rMin = er - 255
+            var rMax = er + 255
+            search@ for (rowIndex in 0 until bounds.height) {
+                if ((rowIndex and PIXEL_CANCELLATION_ROW_MASK) == 0) checkCancellation()
+                var offset = rowStart
+                val end = rowStart + rowLengthBytes
+                while (offset < end) {
+                    val r = bytes[offset].toInt() and 0xFF
+                    if (r in rMin..rMax) {
+                        var difference = abs(r - er)
+                        val dg = abs((bytes[offset + 1].toInt() and 0xFF) - eg)
+                        if (dg < bestDifference) {
+                            if (dg > difference) difference = dg
+                            val db = abs((bytes[offset + 2].toInt() and 0xFF) - eb)
+                            if (db < bestDifference) {
+                                if (db > difference) difference = db
+                                val da = abs((bytes[offset + 3].toInt() and 0xFF) - ea)
+                                if (da < bestDifference) {
+                                    if (da > difference) difference = da
+                                    bestDifference = difference
+                                    bestOffset = offset
+                                    // Only an exact colour can prove there is no better pixel later in the area.
+                                    if (difference == 0) break@search
+                                    val limit = difference - 1
+                                    rMin = er - limit
+                                    rMax = er + limit
+                                }
+                            }
+                        }
                     }
+                    offset += BYTES_PER_PIXEL
                 }
-                val closestArgb = (channelValue(bytes, bestOffset + 3).toLong() shl 24) or
-                    (channelValue(bytes, bestOffset).toLong() shl 16) or
-                    (channelValue(bytes, bestOffset + 1).toLong() shl 8) or
-                    channelValue(bytes, bestOffset + 2).toLong()
-                ColorMatchObservation(condition.expectedArgb, closestArgb, bestDifference, condition.tolerance)
+                rowStart += rowStrideBytes
             }
+            checkCancellation()
+            val closestArgb = (channelValue(bytes, bestOffset + 3).toLong() shl 24) or
+                (channelValue(bytes, bestOffset).toLong() shl 16) or
+                (channelValue(bytes, bestOffset + 1).toLong() shl 8) or
+                channelValue(bytes, bestOffset + 2).toLong()
+            val match = ColorMatchObservation(condition.expectedArgb, closestArgb, bestDifference, condition.tolerance)
             ConditionObservation(match.difference <= match.tolerance, colorMatch = match)
         }
     }
 
     private fun evaluateImage(
         template: RgbaTemplate,
+        assetId: AssetId?,
+        capturedImage: VariableName?,
+        capturedBackground: VariableName?,
         region: NormalizedRect,
         threshold: Double,
         present: Boolean,
@@ -281,10 +373,32 @@ class VisualConditionEvaluator(
         findBest: Boolean = false,
     ): ConditionObservation {
         val area = if (matchMode == ImageMatchMode.SCREEN_STATE) ScreenCaptureArea.FullScreen else ScreenCaptureArea.Region(region)
-        return withSearchPixels(area) { width, height, capturedBounds, frameBytes ->
+        val canCache = capturedBackground == null
+        return withObservedFrame(
+            area = area,
+            cacheKey = { width, height, capturedBounds ->
+                if (canCache) {
+                    ObservationCacheKey.ImageMatch(
+                        assetId = assetId,
+                        capturedImage = capturedImage,
+                        region = region,
+                        threshold = threshold,
+                        present = present,
+                        matchMode = matchMode,
+                        requireFit = requireFit,
+                        findBest = findBest,
+                        widthPx = width,
+                        heightPx = height,
+                        capturedBounds = capturedBounds,
+                    )
+                } else {
+                    null
+                }
+            },
+        ) { width, height, capturedBounds, frameBytes ->
             val bounds = if (matchMode == ImageMatchMode.SCREEN_STATE) {
                 if (template.widthPx != width || template.heightPx != height || capturedBounds != FramePixelBounds(0, 0, width, height)) {
-                    return@withSearchPixels ConditionObservation(!present, threshold = threshold)
+                    return@withObservedFrame ConditionObservation(!present, threshold = threshold)
                 }
                 FramePixelBounds(0, 0, width, height)
             } else {
@@ -292,7 +406,7 @@ class VisualConditionEvaluator(
             }
             if (template.widthPx > bounds.width || template.heightPx > bounds.height) {
                 if (requireFit) throw VisualConditionEvaluationException("The captured image does not fit the search area. Enlarge the area or capture a smaller crop.")
-                return@withSearchPixels ConditionObservation(!present, threshold = threshold)
+                return@withObservedFrame ConditionObservation(!present, threshold = threshold)
             }
             val origins = (bounds.width - template.widthPx + 1).toLong() * (bounds.height - template.heightPx + 1)
             if (origins > maxSearchOrigins) throw VisualConditionEvaluationException("Image template search covers $origins positions, exceeding $maxSearchOrigins. Narrow the search area.")
@@ -316,17 +430,38 @@ class VisualConditionEvaluator(
     private fun requireFrame(area: ScreenCaptureArea): EphemeralScreenFrame = frameSource.invoke(area)
         ?: throw VisualConditionEvaluationException("No screen capture frame arrived. Restart the run and allow screen capture.")
 
+    private sealed interface ObservationCacheKey {
+        data class PixelColor(
+            val point: NormalizedCoordinate,
+            val expectedArgb: Long,
+            val tolerance: Int,
+            val region: NormalizedRect?,
+            val widthPx: Int,
+            val heightPx: Int,
+            val capturedBounds: FramePixelBounds,
+        ) : ObservationCacheKey
+
+        data class ImageMatch(
+            val assetId: AssetId?,
+            val capturedImage: VariableName?,
+            val region: NormalizedRect,
+            val threshold: Double,
+            val present: Boolean,
+            val matchMode: ImageMatchMode,
+            val requireFit: Boolean,
+            val findBest: Boolean,
+            val widthPx: Int,
+            val heightPx: Int,
+            val capturedBounds: FramePixelBounds,
+        ) : ObservationCacheKey
+    }
+
     companion object {
         /** Covers every origin in a supported capture; native work is cancellable between strips. */
         const val DEFAULT_MAX_SEARCH_ORIGINS = 16_777_216L
         private const val BYTES_PER_PIXEL = 4
-
-        private fun argbColor(value: Long): RgbaColor = RgbaColor(
-            red = ((value shr 16) and 0xFF).toInt(),
-            green = ((value shr 8) and 0xFF).toInt(),
-            blue = (value and 0xFF).toInt(),
-            alpha = ((value shr 24) and 0xFF).toInt(),
-        )
+        private const val PIXEL_CANCELLATION_ROW_MASK = 63
+        private const val MAX_OBSERVATION_CACHE_ENTRIES = 64
     }
 }
 
