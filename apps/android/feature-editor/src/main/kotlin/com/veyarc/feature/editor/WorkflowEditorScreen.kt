@@ -48,7 +48,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -91,8 +90,6 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -105,6 +102,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -131,6 +130,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -149,7 +149,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -159,7 +158,6 @@ import com.veyarc.automation.android.ReplayWorkflowCatalog
 import com.veyarc.data.storage.RevisionSummary
 import com.veyarc.data.storage.WorkflowRepository
 import com.veyarc.data.storage.WorkflowRevisionDocument
-import com.veyarc.data.storage.WorkflowRevisionEditorData
 import com.veyarc.data.storage.WorkflowStorageException
 import com.veyarc.model.AssetId
 import com.veyarc.model.BreakLoop
@@ -189,7 +187,6 @@ import com.veyarc.model.capturedImagesByStep
 import com.veyarc.model.cyclicSections
 import com.veyarc.model.imageSearchesByStep
 import com.veyarc.model.reusableSections
-import com.veyarc.model.walkSteps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -671,6 +668,8 @@ fun WorkflowEditorScreen(
                 }
             },
             modifier = modifier,
+            onRecord = recordingControls?.onStart,
+            onPlay = recordingControls?.onPlay,
         )
     } else {
         BackHandler { requestCloseDraft() }
@@ -930,6 +929,8 @@ private fun EmptyWorkflowEditorScreen(
     onAskAi: (() -> Unit)?,
     onOpenGuide: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onRecord: (() -> Unit)? = null,
+    onPlay: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val compact = maxHeight < 420.dp
@@ -954,6 +955,24 @@ private fun EmptyWorkflowEditorScreen(
                         if (!compact) Icon(Icons.Outlined.Tune, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                         Text("Build your next workflow", style = MaterialTheme.typography.titleLarge)
                         Text("Start fresh or open a saved workflow.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (onRecord != null || onPlay != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (onRecord != null) {
+                                    TextButton(onClick = onRecord, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                        Icon(Icons.Outlined.FiberManualRecord, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Record")
+                                    }
+                                }
+                                if (onPlay != null) {
+                                    TextButton(onClick = onPlay, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                        Icon(Icons.Outlined.PlayArrow, null, Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Play")
+                                    }
+                                }
+                            }
+                        }
                         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (compact) 2 else 1, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Button(onClick = onCreate, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                 Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
@@ -1506,7 +1525,7 @@ private fun WorkflowDraftCanvas(
                                 "Select blocks · Tap select again for a range"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (session.blockRangeSelection) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                            color = if (session.blockRangeSelection) blockRangeColor() else MaterialTheme.colorScheme.primary,
                         )
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1781,7 +1800,7 @@ private fun EditorToolbar(
                                 else -> "Select blocks to copy"
                             },
                             tint = when {
-                                clipboard?.rangeSelection == true -> MaterialTheme.colorScheme.tertiary
+                                clipboard?.rangeSelection == true -> blockRangeColor()
                                 clipboard?.selectionMode == true -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
@@ -2764,17 +2783,23 @@ private fun WorkflowStep.blockCategory(): BlockCategory = when (this) {
     else -> BlockCategory.ACTION
 }
 
+// Keep the original block palette independent of navigation and selection accents.
+private val DarkBlockColors = darkColorScheme(primary = Color(0xFFD5B9FF), secondary = Color(0xFFC1C8FF), error = Color(0xFFFFB4AB))
+private val LightBlockColors = lightColorScheme(primary = Color(0xFF713AA7), secondary = Color(0xFF535C91), error = Color(0xFFBA1A1A))
+
 @Composable
-private fun BlockCategory.accent(): Color = when (this) {
-    BlockCategory.ACTION -> MaterialTheme.colorScheme.primary
-    BlockCategory.TIMING -> MaterialTheme.colorScheme.tertiary
-    BlockCategory.CONDITION -> MaterialTheme.colorScheme.secondary
-    BlockCategory.BRANCH -> MaterialTheme.colorScheme.primary
-    BlockCategory.LOOP -> MaterialTheme.colorScheme.tertiary
-    BlockCategory.JUMP -> MaterialTheme.colorScheme.primary
-    BlockCategory.APP, BlockCategory.VARIABLE -> MaterialTheme.colorScheme.secondary
-    BlockCategory.STOP -> MaterialTheme.colorScheme.error
+private fun BlockCategory.accent(): Color {
+    val colors = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) DarkBlockColors else LightBlockColors
+    return when (this) {
+        BlockCategory.ACTION, BlockCategory.BRANCH, BlockCategory.JUMP -> colors.primary
+        BlockCategory.TIMING, BlockCategory.LOOP -> colors.tertiary
+        BlockCategory.CONDITION, BlockCategory.APP, BlockCategory.VARIABLE -> colors.secondary
+        BlockCategory.STOP -> colors.error
+    }
 }
+
+@Composable
+private fun blockRangeColor(): Color = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFFF078A9) else Color(0xFFB6205F)
 
 @Composable
 private fun BlockCategory.containerColor(selected: Boolean): Color = accent().copy(alpha = if (selected) 0.28f else 0.14f)
@@ -3132,7 +3157,7 @@ private fun AddBlockMenu(
                     if (onRecord != null) add(VeyarcChoice("record", "Record here", highlighted = true, groupTitle = "Quick actions", icon = Icons.Outlined.FiberManualRecord))
                     if (clipboard?.clipboardAvailable == true) add(VeyarcChoice("paste", "Paste blocks", highlighted = true, groupTitle = "Quick actions", icon = Icons.Outlined.ContentPaste))
                     if (canAddSection) add(VeyarcChoice(WorkflowStepKind.SECTION.name, "Save block range", highlighted = true, groupTitle = "Quick actions", icon = Icons.Outlined.BookmarkAdd))
-                    WorkflowStepKind.entries.filter { it != WorkflowStepKind.SECTION && (it !in setOf(WorkflowStepKind.BREAK_LOOP, WorkflowStepKind.CONTINUE_LOOP) || canExitLoop) && (it != WorkflowStepKind.RETURN_SECTION || canFinishSequence) && (it != WorkflowStepKind.JUMP || canAddJump) && (it != WorkflowStepKind.SET_VARIABLE || canAddVariable) && (it != WorkflowStepKind.SECTION || canAddSection) && (it != WorkflowStepKind.RUN_SECTION || canRunSection) }.sortedBy { it.optionGroup() }.forEach { add(VeyarcChoice(it.name, it.displayName(), group = it.optionGroup(), groupTitle = it.optionGroupTitle(), icon = it.optionIcon())) }
+                    WorkflowStepKind.entries.filter { it != WorkflowStepKind.SECTION && (it !in setOf(WorkflowStepKind.BREAK_LOOP, WorkflowStepKind.CONTINUE_LOOP) || canExitLoop) && (it != WorkflowStepKind.RETURN_SECTION || canFinishSequence) && (it != WorkflowStepKind.JUMP || canAddJump) && (it != WorkflowStepKind.SET_VARIABLE || canAddVariable) && (it != WorkflowStepKind.SECTION || canAddSection) && (it != WorkflowStepKind.RUN_SECTION || canRunSection) }.sortedBy { it.optionGroup() }.forEach { add(VeyarcChoice(it.name, it.displayName(), group = it.optionGroup(), groupTitle = it.optionGroupTitle(), icon = it.optionIcon(), iconTint = it.blockCategory().accent())) }
                 },
                 onDismiss = { expanded = false },
                 onSelect = { choice ->
@@ -3264,6 +3289,19 @@ private fun TemplateRenameDialog(
             dismissButton = { if (!landscape) cancelButton() },
         )
     }
+}
+
+private fun WorkflowStepKind.blockCategory(): BlockCategory = when (this) {
+    WorkflowStepKind.TAP_POINT, WorkflowStepKind.TAP_REGION, WorkflowStepKind.LONG_PRESS, WorkflowStepKind.SWIPE_PATH -> BlockCategory.ACTION
+    WorkflowStepKind.WAIT -> BlockCategory.TIMING
+    WorkflowStepKind.WAIT_UNTIL, WorkflowStepKind.CAPTURE_IMAGE, WorkflowStepKind.FIND_IMAGE -> BlockCategory.CONDITION
+    WorkflowStepKind.IF_ELSE, WorkflowStepKind.SECTION, WorkflowStepKind.RUN_SECTION -> BlockCategory.BRANCH
+    WorkflowStepKind.REPEAT, WorkflowStepKind.WHILE -> BlockCategory.LOOP
+    WorkflowStepKind.JUMP -> BlockCategory.JUMP
+    WorkflowStepKind.LAUNCH_APP -> BlockCategory.APP
+    WorkflowStepKind.SET_VARIABLE -> BlockCategory.VARIABLE
+    WorkflowStepKind.BREAK_LOOP, WorkflowStepKind.CONTINUE_LOOP, WorkflowStepKind.RETURN_SECTION, WorkflowStepKind.STOP -> BlockCategory.STOP
+    WorkflowStepKind.STAGE_BOUNDARY -> BlockCategory.TIMING
 }
 
 private fun WorkflowStepKind.optionIcon(): ImageVector? = when (this) {

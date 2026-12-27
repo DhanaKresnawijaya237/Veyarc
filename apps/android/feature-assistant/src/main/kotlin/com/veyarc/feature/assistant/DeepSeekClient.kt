@@ -60,9 +60,11 @@ class AssistantClient internal constructor(
     private val connectTimeoutMs: Int = 15000,
     private val readTimeoutMs: Int = 90000,
     private val deadlineMs: Long? = null,
+    private val discoveryProtocol: AssistantProtocol = AssistantProtocol.OPENAI_COMPATIBLE,
+    private val discoveryProviderId: String? = null,
 ) {
     constructor() : this(URL("https://api.deepseek.com/chat/completions"))
-    constructor(connection: AssistantConnection, modelId: String = connection.defaultModelId) : this(endpoint(connection, modelId))
+    constructor(connection: AssistantConnection, modelId: String = connection.defaultModelId) : this(endpoint(connection, modelId), discoveryProtocol = connection.protocolFor(connection.models.first { it.id == modelId }), discoveryProviderId = connection.catalogProviderId)
 
     init {
         require(
@@ -102,7 +104,6 @@ class AssistantClient internal constructor(
     }
 
     internal fun listModels(apiKey: String, cancellation: DeepSeekCancellation = DeepSeekCancellation()): List<AssistantModelConfig> {
-        if (!endpoint.path.endsWith("/chat/completions") && !endpoint.path.endsWith("/responses")) throw DeepSeekException(DeepSeekFailure.INVALID_REQUEST)
         if (!AssistantKeyStore.isValidEntry(apiKey)) throw DeepSeekException(DeepSeekFailure.KEY_REQUIRED)
         if (!busy.compareAndSet(false, true)) throw DeepSeekException(DeepSeekFailure.BUSY)
         var call: Call? = null
@@ -114,31 +115,72 @@ class AssistantClient internal constructor(
         }
         try {
             checkActive()
-            val http = Request.Builder().url(endpoint.toString().removeSuffix("/chat/completions").removeSuffix("/responses").removeSuffix("/messages") + "/models")
-                .header("Authorization", "Bearer $apiKey").header("Accept", "application/json").header("Accept-Encoding", "gzip").get().build()
-            val active = transport.newCall(http)
-            active.timeout().timeout(discoveryDeadlineMs, TimeUnit.MILLISECONDS)
-            call = active
-            cancellation.attach(active)
-            val models = active.execute().use { response ->
-                checkActive()
-                if (response.code != 200) throw DeepSeekException(if (response.code == 401) DeepSeekFailure.KEY_REQUIRED else DeepSeekFailure.UNAVAILABLE)
-                require(response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
-                val input = when (response.header("Content-Encoding")?.lowercase()) {
-                    null, "identity" -> response.body.byteStream()
-                    "gzip" -> GZIPInputStream(response.body.byteStream())
-                    else -> throw DeepSeekException(DeepSeekFailure.INVALID_RESPONSE)
-                }
-                val root = BoundedResponse(input, ::checkActive, 4 * 1024 * 1024).use { parseObject(it.readBytes()) }
-                require(root["error"] == null || root["error"] == JsonNull)
-                val data = root["data"] as JsonArray
-                require(data.size in 1..4096)
-                // Availability is not a capability declaration. New models start as text-only.
-                data.mapNotNull { value -> runCatching { AssistantModelConfig((value as JsonObject).string("id")).also(AssistantModelConfig::validate) }.getOrNull() }.distinctBy { it.id }.also { require(it.isNotEmpty()) }
+            val base = endpoint.toString().toHttpUrl()
+            val path = when {
+                discoveryProviderId == "cloudflare-workers-ai" -> base.encodedPath.removeSuffix("/ai/v1/chat/completions") + "/ai/models/search"
+                discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> base.encodedPath.substringBeforeLast("/models/") + "/models"
+                else -> base.encodedPath.removeSuffix("/chat/completions").removeSuffix("/responses").removeSuffix("/messages") + "/models"
             }
+            val modelsEndpoint = base.newBuilder().encodedPath(path).query(null).apply {
+                if (discoveryProviderId == "cloudflare-workers-ai") addQueryParameter("format", "openrouter")
+            }.build()
+            val result = mutableListOf<AssistantModelConfig>()
+            val cursors = mutableSetOf<String>()
+            var cursor: String? = null
+            do {
+                checkActive()
+                val remainingMs = (discoveryDeadlineMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).coerceAtLeast(1L)
+                val url = modelsEndpoint.newBuilder().apply {
+                    if (cursor != null) {
+                        addQueryParameter(
+                            when {
+                                discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> "pageToken"
+                                discoveryProviderId == "cloudflare-workers-ai" -> "page"
+                                else -> "after_id"
+                            },
+                            cursor,
+                        )
+                    }
+                }.build()
+                val http = Request.Builder().url(url).header("Accept", "application/json").header("Accept-Encoding", "gzip").apply {
+                    when {
+                        discoveryProtocol == AssistantProtocol.GOOGLE_GENERATIVE_AI -> header("x-goog-api-key", apiKey)
+
+                        discoveryProviderId == "azure-openai-responses" -> header("api-key", apiKey)
+
+                        discoveryProtocol == AssistantProtocol.ANTHROPIC_MESSAGES && discoveryProviderId in listOf(null, "anthropic") -> {
+                            header("x-api-key", apiKey)
+                            header("anthropic-version", "2026-10-21")
+                        }
+
+                        else -> header("Authorization", "Bearer $apiKey")
+                    }
+                }.get().build()
+                val active = transport.newCall(http)
+                active.timeout().timeout(minOf(15_000L, remainingMs), TimeUnit.MILLISECONDS)
+                call = active
+                cancellation.attach(active, nextPage = cursor != null)
+                val page = active.execute().use { response ->
+                    checkActive()
+                    if (response.code != 200) throw DeepSeekException(if (response.code == 401) DeepSeekFailure.KEY_REQUIRED else DeepSeekFailure.UNAVAILABLE)
+                    require(response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase() == "application/json")
+                    val input = when (response.header("Content-Encoding")?.lowercase()) {
+                        null, "identity" -> response.body.byteStream()
+                        "gzip" -> GZIPInputStream(response.body.byteStream())
+                        else -> throw DeepSeekException(DeepSeekFailure.INVALID_RESPONSE)
+                    }
+                    val root = BoundedResponse(input, ::checkActive, 4 * 1024 * 1024).use { parseObject(it.readBytes()) }
+                    require(root["error"] == null || root["error"] == JsonNull)
+                    ProviderModelDiscovery.decode(root, discoveryProtocol, discoveryProviderId)
+                }
+                result += page.models
+                require(result.size <= 4096)
+                cursor = page.next
+                if (cursor != null) require(cursors.add(cursor) && cursors.size <= 32)
+            } while (cursor != null)
             checkActive()
             cancellation.finish()
-            return models
+            return result.distinctBy { it.id }
         } catch (error: Exception) {
             cancellation.checkActive()
             throw when (error) {

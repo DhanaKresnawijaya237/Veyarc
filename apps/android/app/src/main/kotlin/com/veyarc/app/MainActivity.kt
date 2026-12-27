@@ -21,7 +21,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
 import com.veyarc.app.ui.theme.VeyarcTheme
 import com.veyarc.automation.android.AndroidDeviceSafety
 import com.veyarc.automation.android.ReplayControllerWorkflow
@@ -135,9 +134,15 @@ class MainActivity : ComponentActivity() {
             }
             // Wait for saved appearance preferences before allocating the particle field.
             val uiPreferences by preferencesFlow.collectAsState(initial = AppUiPreferences(particlesEnabled = false))
+            var appearancePreview by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.veyarc.app.ui.theme.ThemeSettings?>(null) }
+            androidx.compose.runtime.LaunchedEffect(uiPreferences.appearance) {
+                if (appearancePreview == uiPreferences.appearance) appearancePreview = null
+            }
+            val appearance = appearancePreview ?: uiPreferences.appearance
             val systemDark = isSystemInDarkTheme()
             VeyarcTheme(
                 particlesEnabled = uiPreferences.particlesEnabled,
+                appearance = appearance,
                 darkTheme = when (uiPreferences.theme) {
                     ThemePreference.SYSTEM -> systemDark
                     ThemePreference.LIGHT -> false
@@ -258,7 +263,7 @@ class MainActivity : ComponentActivity() {
                                                 WorkflowEditorScreen(
                                                     repository = workflowRepository,
                                                     session = editorSession.state,
-                                                    recordingControls = com.veyarc.feature.editor.RecordingEditorControls(onRecord = ::recordIntoWorkflow, preparing = preparingRecording),
+                                                    recordingControls = com.veyarc.feature.editor.RecordingEditorControls(onRecord = ::recordIntoWorkflow, preparing = preparingRecording, onStart = ::startRecordingFromEditor, onPlay = ::playConfiguredWorkflow),
                                                     onAskAi = onAskAi?.let { { editorSession.assistant.open(editorSession.state.assistantContext()) } },
                                                     onRunWorkflow = ::openStoredRunScreen,
                                                     onRunSequence = { revision, id -> openStoredRunScreen(revision, sectionId = id) },
@@ -314,6 +319,12 @@ class MainActivity : ComponentActivity() {
                                                 repository = workflowRepository,
                                                 refreshGeneration = resumeGeneration,
                                                 themePreference = uiPreferences.theme,
+                                                appearance = appearance,
+                                                onAppearancePreview = { appearancePreview = it },
+                                                onAppearanceSave = { value ->
+                                                    appearancePreview = value
+                                                    catalogScope.launch { AppPreferences.setAppearance(this@MainActivity, value) }
+                                                },
                                                 particlesEnabled = uiPreferences.particlesEnabled,
                                                 onParticlesEnabledChange = { enabled ->
                                                     catalogScope.launch { AppPreferences.setParticlesEnabled(this@MainActivity, enabled) }
@@ -399,6 +410,31 @@ class MainActivity : ComponentActivity() {
         val metadataOnlyBundle = WorkflowBundle(revision.document, emptyList(), revision.producerVersion)
         runSession.openStored(metadataOnlyBundle, sectionId, autoStart)
         workflowToRun = metadataOnlyBundle
+    }
+
+    private fun startRecordingFromEditor() {
+        if (!ReplayFloatingController.isEnabled(this)) {
+            android.widget.Toast.makeText(this, "Turn on the edge latch to record.", android.widget.Toast.LENGTH_SHORT).show()
+            openSettingsSection("latch")
+            return
+        }
+        recordingSession.controller.dismissReview()
+        recordingFolderId = null
+        fullScreenDestination = FullScreenDestination.RECORDER
+    }
+
+    private fun playConfiguredWorkflow() {
+        val target = ReplayWorkflowCatalog.selected(ReplayFloatingController.playTarget(this))
+        if (target == null) {
+            startActivity(Intent(this, WorkflowPlayPickerActivity::class.java))
+        } else {
+            handleControllerIntent(
+                Intent(ReplayFloatingController.ACTION_OPEN_WORKFLOW)
+                    .putExtra(ReplayFloatingController.EXTRA_WORKFLOW_ID, target.workflowId)
+                    .putExtra(ReplayFloatingController.EXTRA_WORKFLOW_REVISION, target.revision)
+                    .putExtra(ReplayFloatingController.EXTRA_AUTO_START, true),
+            )
+        }
     }
 
     private fun playWorkflow(workflow: WorkflowSummary) {
@@ -730,7 +766,9 @@ internal class EditorSessionOwner(application: Application) {
                 runCatching { com.veyarc.data.storage.AssistantKeyStore(application, profile.id).readForRequest() }.getOrNull()
                     ?: throw com.veyarc.feature.assistant.DeepSeekException(com.veyarc.feature.assistant.DeepSeekFailure.KEY_REQUIRED)
             }
-            com.veyarc.feature.assistant.AssistantClient(profile).discoverModels(key)
+            val models = com.veyarc.feature.assistant.AssistantClient(profile).discoverModels(key)
+            withContext(Dispatchers.IO) { com.veyarc.data.storage.AssistantProviderCatalog.saveModels(application, profile, models) }
+            models
         },
     )
 
@@ -738,8 +776,12 @@ internal class EditorSessionOwner(application: Application) {
         scope.launch {
             val preferences = AppPreferences.observe(application).first()
             try {
-                val connections = withContext(Dispatchers.IO) { assistantConnections.loadOrMigrate(preferences.assistantModel.apiId, preferences.assistantEffort.name) }
+                val connections = withContext(Dispatchers.IO) {
+                    com.veyarc.data.storage.AssistantProviderCatalog.loadCached(application)
+                    assistantConnections.loadOrMigrate(preferences.assistantModel.apiId, preferences.assistantEffort.name)
+                }
                 assistant.restoreConnections(connections)
+                scope.launch(Dispatchers.IO) { com.veyarc.feature.assistant.AssistantCatalogUpdater.refresh(application) }
             } catch (_: Exception) {
                 assistant.connectionStorageFailed()
             }

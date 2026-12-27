@@ -32,6 +32,18 @@ data class RunAggregateGroup(
     val lastRunAtMs: Long,
 )
 
+data class WorkflowUsageSummary(
+    val workflowId: String,
+    val workflowName: String,
+    val durationMs: Long,
+    val runCount: Long,
+    val completedSteps: Long,
+)
+
+internal fun List<RunAggregateGroup>.workflowUsageSummaries(): List<WorkflowUsageSummary> = groupBy { it.workflowId }.map { (id, groups) ->
+    WorkflowUsageSummary(id, groups.first().workflowName, groups.sumOf { it.durationMs }, groups.sumOf { it.runs }, groups.sumOf { it.completedSteps })
+}
+
 /** Metadata aggregates only: never opens workflow bodies, chat messages or run logs. */
 data class AggregateStatistics(
     val workflows: List<WorkflowSummary>,

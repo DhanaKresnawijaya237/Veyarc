@@ -85,12 +85,17 @@ internal interface AssistantUsageDao {
     @Query(SUMMARY_QUERY)
     fun observe(): Flow<List<AssistantUsageSummary>>
 
+    @Query(DAILY_QUERY)
+    fun observeDaily(sinceMs: Long): Flow<List<AssistantUsageSummary>>
+
     companion object {
-        const val SUMMARY_QUERY = "SELECT providerId, MAX(providerName) AS providerName, modelId, MAX(modelName) AS modelName, " +
+        const val SUMMARY_COLUMNS = "SELECT providerId, MAX(providerName) AS providerName, modelId, MAX(modelName) AS modelName, " +
             "COUNT(*) AS replies, COUNT(input) AS measuredReplies, SUM(input) AS input, SUM(output) AS output, " +
             "SUM(cached) AS cached, SUM(cacheWrite) AS cacheWrite, SUM(reasoning) AS reasoning, " +
-            "MIN(atMs) AS firstUsedAtMs, MAX(atMs) AS lastUsedAtMs " +
-            "FROM assistant_usage GROUP BY providerId, modelId ORDER BY providerName, modelName"
+            "MIN(atMs) AS firstUsedAtMs, MAX(atMs) AS lastUsedAtMs "
+        const val SUMMARY_QUERY = SUMMARY_COLUMNS + "FROM assistant_usage GROUP BY providerId, modelId ORDER BY providerName, modelName"
+        const val DAILY_QUERY = SUMMARY_COLUMNS + "FROM assistant_usage WHERE atMs >= :sinceMs " +
+            "GROUP BY providerId, modelId, date(atMs / 1000, 'unixepoch', 'localtime') ORDER BY MIN(atMs)"
     }
 }
 
@@ -136,6 +141,7 @@ class AssistantUsageRepository internal constructor(
 
     fun summaries(): List<AssistantUsageSummary> = db.assistantUsageDao().summaries()
     fun observe(): Flow<List<AssistantUsageSummary>> = db.assistantUsageDao().observe()
+    fun observeDaily(sinceMs: Long): Flow<List<AssistantUsageSummary>> = db.assistantUsageDao().observeDaily(sinceMs)
     fun close() {
         if (!closed) {
             closed = true

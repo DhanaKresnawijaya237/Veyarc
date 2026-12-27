@@ -85,6 +85,8 @@ data class RecordingEditorControls(
     val onRecord: (StepListPath, Int) -> Unit,
     val onClose: (() -> Unit)? = null,
     val preparing: Boolean = false,
+    val onStart: (() -> Unit)? = null,
+    val onPlay: (() -> Unit)? = null,
 )
 
 internal val LocalRecordingEditorControls = staticCompositionLocalOf<RecordingEditorControls?> { null }

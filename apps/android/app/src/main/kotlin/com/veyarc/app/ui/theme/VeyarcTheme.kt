@@ -13,22 +13,29 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
-private val DarkColors =
+internal val DarkColors =
     darkColorScheme(
         primary = Color(0xFFD5B9FF),
         onPrimary = Color(0xFF3D006E),
         primaryContainer = Color(0xFF57218A),
         onPrimaryContainer = Color(0xFFF0DCFF),
-        secondary = Color(0xFFC1C8FF),
-        onSecondary = Color(0xFF242D61),
-        secondaryContainer = Color(0xFF3B4479),
-        onSecondaryContainer = Color(0xFFDEE0FF),
+        secondary = Color(0xFFCDBBE0),
+        onSecondary = Color(0xFF352640),
+        secondaryContainer = Color(0xFF493751),
+        onSecondaryContainer = Color(0xFFEFDCF8),
+        tertiary = Color(0xFFE2C1F4),
+        onTertiary = Color(0xFF442454),
+        tertiaryContainer = Color(0xFF5C3B6C),
+        onTertiaryContainer = Color(0xFFF5D9FF),
+        inversePrimary = Color(0xFF713AA7),
+        surfaceTint = Color(0xFFD5B9FF),
         background = Color(0xFF111014),
         onBackground = Color(0xFFE8E0EB),
         surface = Color(0xFF111014),
@@ -47,16 +54,22 @@ private val DarkColors =
         onError = Color(0xFF690005),
     )
 
-private val LightColors =
+internal val LightColors =
     lightColorScheme(
         primary = Color(0xFF713AA7),
         onPrimary = Color.White,
-        primaryContainer = Color(0xFFF0DCFF),
+        primaryContainer = Color(0xFFD8BCEB),
         onPrimaryContainer = Color(0xFF29004E),
-        secondary = Color(0xFF535C91),
+        secondary = Color(0xFF6D527C),
         onSecondary = Color.White,
-        secondaryContainer = Color(0xFFDEE0FF),
-        onSecondaryContainer = Color(0xFF101A4A),
+        secondaryContainer = Color(0xFFD1B2E0),
+        onSecondaryContainer = Color(0xFF2C193B),
+        tertiary = Color(0xFF80528F),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFDCC3EA),
+        onTertiaryContainer = Color(0xFF32153F),
+        inversePrimary = Color(0xFFD5B9FF),
+        surfaceTint = Color(0xFF713AA7),
         background = Color(0xFFFAF9FC),
         onBackground = Color(0xFF1E1A20),
         surface = Color(0xFFFAF9FC),
@@ -64,10 +77,10 @@ private val LightColors =
         surfaceDim = Color(0xFFDCDCE2),
         surfaceBright = Color(0xFFFAF9FC),
         surfaceContainerLowest = Color.White,
-        surfaceContainerLow = Color(0xFFF4F3F7),
-        surfaceContainer = Color(0xFFEEEEF2),
-        surfaceContainerHigh = Color(0xFFE8E7ED),
-        surfaceContainerHighest = Color(0xFFE2E1E8),
+        surfaceContainerLow = Color(0xFFE8E2EF),
+        surfaceContainer = Color(0xFFE1D9EA),
+        surfaceContainerHigh = Color(0xFFD9CEE3),
+        surfaceContainerHighest = Color(0xFFCEC0DC),
         surfaceVariant = Color(0xFFEAE0EA),
         onSurfaceVariant = Color(0xFF4A454D),
         outline = Color(0xFF7B747D),
@@ -97,8 +110,12 @@ private val VeyarcShapes =
 fun VeyarcTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     particlesEnabled: Boolean = true,
+    appearance: ThemeSettings = ThemeSettings(),
     content: @Composable () -> Unit,
 ) {
+    val palette = if (darkTheme) appearance.darkPalette else appearance.lightPalette
+    val intensity = if (darkTheme) appearance.darkIntensity else appearance.lightIntensity
+    val colors = remember(palette, darkTheme, intensity) { themeColors(palette, darkTheme, intensity) }
     val view = LocalView.current
     val activity = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
     if (!view.isInEditMode && activity != null) {
@@ -112,7 +129,7 @@ fun VeyarcTheme(
     // Use shared surface colors so sheets and menus keep the same tint at every elevation.
     CompositionLocalProvider(LocalTonalElevationEnabled provides false, com.veyarc.ui.LocalParticlesEnabled provides particlesEnabled) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = colors,
             typography = VeyarcTypography,
             shapes = VeyarcShapes,
             content = content,

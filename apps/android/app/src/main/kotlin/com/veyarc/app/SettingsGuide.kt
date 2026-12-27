@@ -96,8 +96,8 @@ internal fun SettingsGuide(category: GuideCategory, onDismiss: () -> Unit, onShi
                 }
                 val links = when {
                     category == GuideCategory.PREREQUISITES && title == "Before recording or running" -> mapOf("Accessibility" to "connections", "notifications" to "connections", "edge latch" to "latch")
-                    category == GuideCategory.FEATURES && title == "Recording" -> mapOf("Home" to "home", "latch" to "latch")
-                    category == GuideCategory.FEATURES && title == "Statistics and AI usage" -> mapOf("Home" to "home", "Local data" to "data")
+                    category == GuideCategory.FEATURES && title == "Recording" -> mapOf("latch" to "latch")
+                    category == GuideCategory.FEATURES && title == "Statistics and AI usage" -> mapOf("Stats" to "home", "Local data" to "data")
                     category == GuideCategory.HOW_IT_WORKS && title == "Android access" -> mapOf("Accessibility" to "connections", "Shizuku" to "connections")
                     else -> emptyMap()
                 }
@@ -190,7 +190,7 @@ private val GUIDE_TOPICS = mapOf(
     ),
     GuideCategory.FEATURES to listOf(
         "Recording" to listOf(
-            "Start from Home or the latch. Use apps normally; Pause skips unwanted actions.",
+            "Start from the latch. Use apps normally; Pause skips unwanted actions.",
             "While paused, Add from screen creates image or color checks, including conditions for the current nest.",
             "Record here chooses where new actions go. Continue recording returns to the app and starts there.",
             "Finish creates an editable workflow. App switches become Launch app blocks; system screens are skipped.",
@@ -283,7 +283,7 @@ private val GUIDE_TOPICS = mapOf(
             "Keep exports outside Veyarc; they aren't a full app backup.",
         ),
         "Statistics and AI usage" to listOf(
-            "Home shows runs and usage by provider/model: tokens, estimated cost, or replies.",
+            "Stats shows runs and usage by provider/model: tokens, estimated cost, or replies.",
             "Tap a cost rate to edit. Estimates aren't a bill; cancelled requests may still cost.",
             "Local data → Export statistics saves aggregate data as CSV.",
         ),

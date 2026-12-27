@@ -3,24 +3,28 @@ package com.veyarc.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,7 +50,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -77,6 +80,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -149,15 +154,11 @@ internal fun CompactManagerHeader(
     }
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         val searchWidth by animateDpAsState(
-            targetValue = if (searchActive) maxWidth else 48.dp,
+            targetValue = if (searchActive) (maxWidth - 48.dp).coerceAtLeast(48.dp) else 48.dp,
             animationSpec = tween(transitionDurationMs),
             label = "Manager search width",
         )
-        val searchEnd by animateDpAsState(
-            targetValue = if (searchActive) 0.dp else 48.dp,
-            animationSpec = tween(transitionDurationMs),
-            label = "Manager search position",
-        )
+        val searchEnd = 48.dp
         val headingAlpha by animateFloatAsState(if (searchActive) 0f else 1f, label = "Manager title")
         Row(
             modifier = Modifier.fillMaxWidth().align(Alignment.Center),
@@ -180,8 +181,6 @@ internal fun CompactManagerHeader(
             }
             IconButton(
                 onClick = { onSelectionModeChange(!selectionMode) },
-                enabled = !searchActive,
-                modifier = Modifier.graphicsLayer { alpha = headingAlpha },
             ) {
                 AnimatedContent(selectionMode, label = "manager selection toggle") { selecting ->
                     Icon(
@@ -343,6 +342,21 @@ internal data class ManagerFolderItem(
     val managedFolder: FolderSummary? = null,
 )
 
+@Composable
+internal fun ManagerFilterChip(text: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.animateContentSize(tween(140)).height(40.dp),
+        shape = RoundedCornerShape(50),
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+            Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
 internal fun reconcileFolderOrder(savedOrder: List<String>, availableKeys: List<String>): List<String> = savedOrder.distinct().filter(availableKeys::contains) + availableKeys.filterNot(savedOrder::contains)
 
 private fun folderDropIndex(
@@ -430,62 +444,96 @@ internal fun ReorderableFolderRow(
         dragOffsetX = 0f
     }
 
-    LazyRow(
-        modifier = Modifier.fillMaxWidth().onGloballyPositioned {
-            rowLeftInWindow = it.positionInWindow().x
-            rowWidthPx = it.size.width.toFloat()
-        },
-        state = listState,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(folders, key = ManagerFolderItem::key) { folder ->
-            val index = folders.indexOfFirst { it.key == folder.key }
-            val neighborShift = when {
-                sourceIndex < targetIndex && index in (sourceIndex + 1)..targetIndex -> -shiftDistance
-                sourceIndex > targetIndex && index in targetIndex until sourceIndex -> shiftDistance
-                else -> 0f
-            }
-            val animatedShift by animateFloatAsState(neighborShift, tween(100), label = "folder insertion")
-            ManagerFolderChip(
-                folder = folder,
-                selected = selectedKey == folder.key,
-                translationX = when {
-                    folder.key == draggedKey -> dragOffsetX
-                    draggedKey != null -> animatedShift
-                    else -> 0f
-                },
-                dragging = folder.key == draggedKey,
-                onMeasured = { widths[folder.key] = it },
-                onSelect = {
-                    onSelect(folder.key)
-                    centerRequestKey = folder.key
-                },
-                onManage = folder.managedFolder?.let { managed -> { onManage(managed) } },
-                onDragStart = { pointerX ->
-                    onSelect(folder.key)
-                    draggedKey = folder.key
-                    dragOffsetX = 0f
-                    pointerWindowX = pointerX
-                },
-                onDrag = { deltaX, pointerX ->
-                    dragOffsetX += deltaX
-                    pointerWindowX = pointerX
-                },
-                onDragFinished = ::finishDrag,
-            )
+    val selectedFolder = folders.firstOrNull { it.key == selectedKey }
+    val selectedColor = selectedFolder?.colorArgb?.let(::Color) ?: MaterialTheme.colorScheme.primary
+    val indicatorColor by animateColorAsState(selectedColor, tween(160), label = "folder color")
+    val selectedIndex = folders.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
+    val selectionPosition = remember { Animatable(selectedIndex.toFloat()) }
+    var lastSelectedKey by remember { mutableStateOf(selectedKey) }
+    LaunchedEffect(selectedKey, folders.map { it.key }) {
+        if (lastSelectedKey != selectedKey) {
+            lastSelectedKey = selectedKey
+            selectionPosition.animateTo(selectedIndex.toFloat(), tween(160))
+        } else {
+            selectionPosition.snapTo(selectedIndex.toFloat())
         }
-        item {
-            TextButton(onClick = onCreate, modifier = Modifier.height(40.dp)) {
-                Icon(
-                    Icons.Filled.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+    }
+    Box(Modifier.fillMaxWidth().height(40.dp).clipToBounds()) {
+        Canvas(Modifier.matchParentSize()) {
+            if (folders.isEmpty()) return@Canvas
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val position = (if (draggedKey == selectedKey) selectedIndex.toFloat() else selectionPosition.value).coerceIn(0f, folders.lastIndex.toFloat())
+            fun bounds(index: Int): androidx.compose.ui.geometry.Rect {
+                val key = folders[index].key
+                val item = visible.firstOrNull { it.key == key }
+                val width = (item?.size ?: widths[key] ?: 0).toFloat()
+                val left = (item?.offset?.toFloat() ?: if (index < listState.firstVisibleItemIndex) -width else size.width) + if (key == draggedKey) dragOffsetX else 0f
+                return androidx.compose.ui.geometry.Rect(left, 0f, left + width, size.height)
+            }
+            val first = position.toInt()
+            val rect = androidx.compose.ui.geometry.lerp(bounds(first), bounds((first + 1).coerceAtMost(folders.lastIndex)), position - first)
+            if (rect.width > 0) {
+                drawRoundRect(indicatorColor.copy(alpha = 0.12f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+                drawRoundRect(indicatorColor, androidx.compose.ui.geometry.Offset(rect.center.x - 9.dp.toPx(), size.height - 5.dp.toPx()), androidx.compose.ui.geometry.Size(18.dp.toPx(), 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+            }
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().onGloballyPositioned {
+                rowLeftInWindow = it.positionInWindow().x
+                rowWidthPx = it.size.width.toFloat()
+            },
+            state = listState,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(folders, key = ManagerFolderItem::key) { folder ->
+                val index = folders.indexOfFirst { it.key == folder.key }
+                val neighborShift = when {
+                    sourceIndex < targetIndex && index in (sourceIndex + 1)..targetIndex -> -shiftDistance
+                    sourceIndex > targetIndex && index in targetIndex until sourceIndex -> shiftDistance
+                    else -> 0f
+                }
+                val animatedShift by animateFloatAsState(neighborShift, tween(100), label = "folder insertion")
+                ManagerFolderChip(
+                    folder = folder,
+                    selected = selectedKey == folder.key,
+                    translationX = when {
+                        folder.key == draggedKey -> dragOffsetX
+                        draggedKey != null -> animatedShift
+                        else -> 0f
+                    },
+                    dragging = folder.key == draggedKey,
+                    onMeasured = { widths[folder.key] = it },
+                    onSelect = {
+                        onSelect(folder.key)
+                        centerRequestKey = folder.key
+                    },
+                    onManage = folder.managedFolder?.let { managed -> { onManage(managed) } },
+                    onDragStart = { pointerX ->
+                        onSelect(folder.key)
+                        draggedKey = folder.key
+                        dragOffsetX = 0f
+                        pointerWindowX = pointerX
+                    },
+                    onDrag = { deltaX, pointerX ->
+                        dragOffsetX += deltaX
+                        pointerWindowX = pointerX
+                    },
+                    onDragFinished = ::finishDrag,
                 )
-                Text(
-                    "New folder",
-                    modifier = Modifier.padding(start = 6.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                )
+            }
+            item {
+                TextButton(onClick = onCreate, modifier = Modifier.height(40.dp)) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        "New folder",
+                        modifier = Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
     }
@@ -512,11 +560,10 @@ private fun ManagerFolderChip(
     val currentDragFinished by rememberUpdatedState(onDragFinished)
     val currentManage by rememberUpdatedState(onManage)
     val identityColor = folder.colorArgb?.let(::Color)
+    val textColor = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        identityColor != null && selected -> identityColor.copy(alpha = 0.34f)
-        identityColor != null -> identityColor.copy(alpha = 0.18f)
-        selected -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        dragging -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> Color.Transparent
     }
     Surface(
         modifier = Modifier
@@ -570,13 +617,27 @@ private fun ManagerFolderChip(
                     )
                 }
             }
-            .combinedClickable(onClick = onSelect),
-        shape = MaterialTheme.shapes.small,
+            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onSelect),
+        shape = RoundedCornerShape(12.dp),
         color = containerColor,
         tonalElevation = if (selected) 2.dp else 0.dp,
     ) {
-        Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-            Text(folder.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Column(
+            Modifier.padding(horizontal = 14.dp).drawWithContent {
+                drawContent()
+                if (dragging && selected) {
+                    drawRoundRect(identityColor ?: textColor, Offset((size.width - 18.dp.toPx()) / 2, size.height - 5.dp.toPx()), androidx.compose.ui.geometry.Size(18.dp.toPx(), 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+                }
+            },
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (identityColor != null) Spacer(Modifier.size(6.dp).background(identityColor, RoundedCornerShape(50)))
+                Text(folder.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = if (selected) (identityColor ?: MaterialTheme.colorScheme.primary) else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
         }
     }
 }

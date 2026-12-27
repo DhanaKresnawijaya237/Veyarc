@@ -1,0 +1,57 @@
+name: Refresh assistant catalog
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: assistant-catalog
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Read official sources
+        env:
+          SUMMARY: ${{ runner.temp }}/catalog-summary.md
+        run: |
+          python scripts/refresh_assistant_catalog.py --summary "$SUMMARY"
+          cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+      - name: Propose catalog changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          SUMMARY: ${{ runner.temp }}/catalog-summary.md
+        run: |
+          set -euo pipefail
+          file=apps/android/data/src/main/resources/assistant-providers.json
+          if git diff --quiet -- "$file"; then exit 0; fi
+          git diff --check -- "$file"
+          branch=automation/provider-catalog
+          git fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch" || {
+            if git ls-remote --exit-code --heads origin "$branch"; then exit 1; fi
+          }
+          # Keep one review branch. Never merge or write directly to the default branch.
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "$branch"
+          git add -- "$file"
+          git commit -m 'chore(assistant): refresh official model catalogs'
+          git push --force-with-lease origin "HEAD:refs/heads/$branch"
+          number=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --body-file "$SUMMARY"
+          else
+            gh pr create --head "$branch" --base "$BASE" --title 'chore(assistant): refresh official model catalogs' --body-file "$SUMMARY"
+          fi

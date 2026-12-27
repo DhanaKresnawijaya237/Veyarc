@@ -9,17 +9,20 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -36,22 +39,16 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,8 +109,12 @@ fun SettingsScreen(
     onOpenHome: () -> Unit = {},
     particlesEnabled: Boolean = true,
     onParticlesEnabledChange: (Boolean) -> Unit = {},
+    appearance: com.veyarc.app.ui.theme.ThemeSettings = com.veyarc.app.ui.theme.ThemeSettings(),
+    onAppearancePreview: (com.veyarc.app.ui.theme.ThemeSettings) -> Unit = {},
+    onAppearanceSave: (com.veyarc.app.ui.theme.ThemeSettings) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val activePalette = if (themePreference == ThemePreference.DARK || (themePreference == ThemePreference.SYSTEM && isSystemInDarkTheme())) appearance.darkPalette else appearance.lightPalette
     val assistantKeys = remember(context) { com.veyarc.data.storage.AssistantKeyStore(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val shizukuProbe = remember(context) { ShizukuTouchProbe(context) }
@@ -138,21 +140,10 @@ fun SettingsScreen(
     var exportRunRequest by remember { mutableIntStateOf(0) }
     var exportRunOffset by remember { mutableIntStateOf(0) }
     var pendingExportRun by remember { mutableStateOf<StoredRunRecord?>(null) }
-    var expandedSection by remember { mutableStateOf<String?>(null) }
-    val settingsListState = rememberLazyListState()
+    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
+    val sectionStates = rememberSaveableStateHolder()
     fun openSection(section: String) {
-        expandedSection = section
-        val index = when (section) {
-            "assistant" -> 1
-            "connections" -> 2
-            "appearance" -> 3
-            "latch" -> 4
-            "data" -> 5
-            "guide" -> 6
-            "about" -> 7
-            else -> return
-        }
-        scope.launch { settingsListState.animateScrollToItem(index) }
+        if (SettingsSection.entries.any { it.id == section }) expandedSection = section
     }
     LaunchedEffect(requestedSection) {
         if (requestedSection != null) {
@@ -344,354 +335,349 @@ fun SettingsScreen(
         refreshStorage()
     }
 
-    CompositionLocalProvider(LocalRippleConfiguration provides null) {
-        LazyColumn(
-            modifier = modifier.fillMaxSize(),
-            state = settingsListState,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp).heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Settings", style = MaterialTheme.typography.headlineSmall)
-                }
-            }
-            item {
-                AssistantConnectionSettings(assistantKeys, assistant) { toggle, connections ->
-                    SettingsCard(
-                        title = "AI connection",
-                        summary = null,
-                        expanded = expandedSection == "assistant",
-                        onToggle = { expandedSection = if (expandedSection == "assistant") null else "assistant" },
-                        trailing = toggle,
-                    ) { connections() }
-                }
-            }
-            item {
-                val ready = accessibilityEnabled && accessibilityConnected && shizuku.binderAvailable && shizuku.permissionGranted && notificationsEnabled
-                SettingsCard(
-                    title = "Connections and permissions",
-                    summary = if (ready) "Ready" else "Needs setup",
-                    summaryActive = ready,
-                    expanded = expandedSection == "connections",
-                    onToggle = { expandedSection = if (expandedSection == "connections") null else "connections" },
-                ) {
-                    StatusRow(
-                        "Accessibility",
-                        if (accessibilityEnabled) "Enabled" else "Disabled",
-                        accessibilityEnabled,
-                        onClick = { AccessibilityGestureDispatcher.openAccessibilitySettings(context) },
-                    )
-                    StatusRow("Service", if (accessibilityConnected) "Ready" else "Not connected", accessibilityConnected)
-                    HorizontalDivider()
-                    StatusRow(
-                        "Shizuku",
-                        if (shizuku.binderAvailable) "Running" else "Not running",
-                        shizuku.binderAvailable,
-                        onClick = {
-                            val launchIntent = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
-                            if (launchIntent == null) {
-                                confirmShizukuDownload = true
-                            } else {
-                                runCatching { context.startActivity(launchIntent) }
-                                    .onFailure { message = "Shizuku could not be opened." }
-                            }
-                        },
-                    )
-                    StatusRow("Permission", if (shizuku.permissionGranted) "Granted" else "Not granted", shizuku.permissionGranted)
-                    shizuku.serverUid?.let { StatusRow("Server identity", "UID $it") }
-                    if (shizuku.binderAvailable && !shizuku.permissionGranted) {
-                        Button(onClick = shizukuProbe::requestPermission) { Text("Request permission") }
-                    }
-                    HorizontalDivider()
-                    StatusRow(
-                        "Notifications",
-                        if (notificationsEnabled) "Ready" else "Permission required",
-                        notificationsEnabled,
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                                )
-                            }.onFailure { message = "Android notification settings are unavailable on this device." }
-                        },
-                    )
-                }
-            }
-            item {
-                SettingsCard(
-                    title = "Appearance",
-                    summary = themePreference.name.lowercase().replaceFirstChar(Char::uppercase),
-                    expanded = expandedSection == "appearance",
-                    onToggle = { expandedSection = if (expandedSection == "appearance") null else "appearance" },
-                ) {
-                    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemePreference.entries.forEach { option ->
-                            SettingsChoiceTile(
-                                label = option.name.lowercase().replaceFirstChar(Char::uppercase),
-                                icon = when (option) {
-                                    ThemePreference.SYSTEM -> Icons.Outlined.SettingsBrightness
-                                    ThemePreference.LIGHT -> Icons.Outlined.LightMode
-                                    ThemePreference.DARK -> Icons.Outlined.DarkMode
-                                },
-                                selected = themePreference == option,
-                                onClick = { onThemePreferenceChange(option) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Particles", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                        SettingsEnableSwitch("Particles", checked = particlesEnabled, modifier = Modifier.testTag("particles-enable"), onCheckedChange = onParticlesEnabledChange)
-                    }
-                }
-            }
-            item {
-                SettingsCard(
-                    title = "Edge latch",
-                    summary = null,
-                    summaryActive = latchEnabled,
-                    expanded = expandedSection == "latch",
-                    onToggle = { expandedSection = if (expandedSection == "latch") null else "latch" },
-                    trailing = {
-                        IconButton(onClick = { ReplayFloatingController.resetPosition(context) }) {
-                            Icon(Icons.Outlined.RestartAlt, "Reset latch position")
-                        }
-                        SettingsEnableSwitch("Enable edge latch", checked = latchEnabled, modifier = Modifier.testTag("latch-enable"), onCheckedChange = { enabled -> ReplayFloatingController.setEnabled(context, enabled) })
-                    },
-                ) {
-                    Text("Play button", style = MaterialTheme.typography.titleMedium)
-                    EdgeLatchPlayTarget.entries.chunked(2).forEach { row ->
-                        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { option ->
-                                SettingsChoiceTile(
-                                    label = when (option) {
-                                        EdgeLatchPlayTarget.MOST_RECENTLY_PLAYED -> "Last played"
-                                        EdgeLatchPlayTarget.LAST_SAVED -> "Last saved"
-                                        EdgeLatchPlayTarget.LATEST_FAVORITED -> "Favorite"
-                                        EdgeLatchPlayTarget.PICK_DIRECTLY -> "Pick directly"
-                                    },
-                                    icon = when (option) {
-                                        EdgeLatchPlayTarget.MOST_RECENTLY_PLAYED -> Icons.Outlined.History
-                                        EdgeLatchPlayTarget.LAST_SAVED -> Icons.Outlined.Save
-                                        EdgeLatchPlayTarget.LATEST_FAVORITED -> Icons.Outlined.StarOutline
-                                        EdgeLatchPlayTarget.PICK_DIRECTLY -> Icons.Outlined.AccountTree
-                                    },
-                                    selected = latchPlayTarget == option,
-                                    onClick = {
-                                        latchPlayTarget = option
-                                        ReplayFloatingController.setPlayTarget(context, option)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                SettingsCard(
-                    title = "Local data",
-                    summary = "${workflows.size} workflows • $runCount runs",
-                    expanded = expandedSection == "data",
-                    onToggle = { expandedSection = if (expandedSection == "data") null else "data" },
-                ) {
-                    Text(
-                        "Transfer workflows and runs, or export usage and statistics.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    storageOperation?.let { operation ->
-                        androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(operation, style = MaterialTheme.typography.bodySmall)
-                    }
-                    LocalDataTransferRow(
-                        "Workflows", "${workflows.size} saved · $workflowFolderCount folders", Icons.Outlined.AccountTree,
-                        "Import workflow", "Export workflow", storageOperation == null, workflows.isNotEmpty(),
-                        { importBundle.launch(arrayOf("application/zip", "application/octet-stream")) }, { chooseExportWorkflow = true },
-                    )
-                    LocalDataTransferRow(
-                        "Runs", "$runCount saved · $runFolderCount folders", Icons.Outlined.History,
-                        "Import run", "Export run", storageOperation == null, runCount > 0,
-                        { importRun.launch(arrayOf("application/zip", "application/octet-stream")) }, {
-                            chooseExportRun = true
-                            loadExportRuns(reset = true)
-                        },
-                    )
-                    TextButton(modifier = Modifier.align(Alignment.CenterHorizontally), enabled = storageOperation == null, onClick = { exportStatistics.launch("Veyarc statistics.csv") }) { Text("Export statistics (CSV)") }
-                    TextButton(modifier = Modifier.align(Alignment.CenterHorizontally), enabled = runCount > 0 && storageOperation == null, onClick = { confirmClearHistory = true }) {
-                        Icon(Icons.Outlined.RestartAlt, null, Modifier.padding(end = 8.dp).size(18.dp), tint = MaterialTheme.colorScheme.error)
-                        Text("Clear finished run history", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-            item {
-                SettingsCard(
-                    title = "Guide",
-                    summary = null,
-                    expanded = expandedSection == "guide",
-                    onToggle = { expandedSection = if (expandedSection == "guide") null else "guide" },
-                ) {
-                    SettingsGuideLinks(onOpen = { openGuide = it })
-                }
-            }
-            item {
-                val packageInfo = remember { context.packageManager.getPackageInfo(context.packageName, 0) }
-                SettingsCard(
-                    title = "About",
-                    summary = if (expandedSection == "about") null else packageInfo.versionName,
-                    expanded = expandedSection == "about",
-                    onToggle = { expandedSection = if (expandedSection == "about") null else "about" },
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                            Image(painterResource(R.drawable.veyarc_logo), null, Modifier.size(72.dp).padding(12.dp).testTag("about-logo"))
-                        }
-                        Text("Veyarc", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                        Text("Record, edit, and run workflows.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                        @Suppress("DEPRECATION")
-                        Text("${packageInfo.versionName} · Build ${packageInfo.versionCode}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    }
-                    StatusRow("Android", "${Build.VERSION.RELEASE} • API ${Build.VERSION.SDK_INT}")
-                    StatusRow("Device", "${Build.MANUFACTURER} ${Build.MODEL}")
-                }
-            }
-            message?.let { status -> item { Text(status, color = MaterialTheme.colorScheme.primary) } }
+    val latchControls: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { ReplayFloatingController.resetPosition(context) }) { Icon(Icons.Outlined.RestartAlt, "Reset latch position") }
+            SettingsEnableSwitch("Enable edge latch", checked = latchEnabled, modifier = Modifier.testTag("latch-enable"), onCheckedChange = { enabled -> ReplayFloatingController.setEnabled(context, enabled) })
         }
+    }
+    AssistantConnectionSettings(assistantKeys, assistant) { aiControls, aiConnections ->
+        CompositionLocalProvider(LocalRippleConfiguration provides null) {
+            AnimatedContent(
+                targetState = expandedSection,
+                modifier = modifier.fillMaxSize(),
+                transitionSpec = {
+                    val direction = if (targetState != null) 1 else -1
+                    (
+                        slideInHorizontally(tween(190)) { it * direction } togetherWith
+                            slideOutHorizontally(tween(190)) { -it * direction }
+                        )
+                        .using(SizeTransform(clip = true))
+                },
+                label = "settings-page",
+            ) { section ->
+                sectionStates.SaveableStateProvider(section ?: "root") {
+                    BackHandler(enabled = pageActive && section != null && expandedSection != null && openGuide == null) { expandedSection = null }
+                    if (section == null) {
+                        val packageInfo = remember { context.packageManager.getPackageInfo(context.packageName, 0) }
+                        SettingsRoot(
+                            onOpen = ::openSection,
+                            aiControls = aiControls,
+                            latchControls = latchControls,
+                            ready = accessibilityEnabled && accessibilityConnected && shizuku.binderAvailable && shizuku.permissionGranted && notificationsEnabled,
+                            theme = "${themePreference.name.lowercase().replaceFirstChar(Char::uppercase)} · ${activePalette.title}",
+                            dataSummary = "${workflows.size} workflows · $runCount runs",
+                            version = packageInfo.versionName,
+                        )
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            SettingsPageHeader(
+                                SettingsSection.entries.first { it.id == section }.title,
+                                controls = when (section) {
+                                    "assistant" -> aiControls
+                                    "latch" -> latchControls
+                                    else -> null
+                                },
+                            ) { expandedSection = null }
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                state = rememberLazyListState(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                            ) {
+                                item {
+                                    if (section == "assistant") Box(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 14.dp)) { aiConnections() }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "connections") {
+                                        StatusRow(
+                                            "Accessibility",
+                                            if (accessibilityEnabled) "Enabled" else "Disabled",
+                                            accessibilityEnabled,
+                                            onClick = { AccessibilityGestureDispatcher.openAccessibilitySettings(context) },
+                                        )
+                                        StatusRow("Service", if (accessibilityConnected) "Ready" else "Not connected", accessibilityConnected)
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "connections") {
+                                        StatusRow(
+                                            "Shizuku",
+                                            if (shizuku.binderAvailable) "Running" else "Not running",
+                                            shizuku.binderAvailable,
+                                            onClick = {
+                                                val launchIntent = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+                                                if (launchIntent == null) {
+                                                    confirmShizukuDownload = true
+                                                } else {
+                                                    runCatching { context.startActivity(launchIntent) }
+                                                        .onFailure { message = "Shizuku could not be opened." }
+                                                }
+                                            },
+                                        )
+                                        StatusRow("Permission", if (shizuku.permissionGranted) "Granted" else "Not granted", shizuku.permissionGranted)
+                                        shizuku.serverUid?.let { StatusRow("Server identity", "UID $it") }
+                                        if (shizuku.binderAvailable && !shizuku.permissionGranted) {
+                                            Button(onClick = shizukuProbe::requestPermission) { Text("Request permission") }
+                                        }
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "connections") {
+                                        StatusRow(
+                                            "Notifications",
+                                            if (notificationsEnabled) "Ready" else "Permission required",
+                                            notificationsEnabled,
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                                    )
+                                                }.onFailure { message = "Android notification settings are unavailable on this device." }
+                                            },
+                                        )
+                                    }
+                                }
+                                item {
+                                    if (section == "appearance") {
+                                        AppearanceThemeSettings(
+                                            mode = themePreference,
+                                            settings = appearance,
+                                            onModeChange = onThemePreferenceChange,
+                                            onPreview = onAppearancePreview,
+                                            onSave = onAppearanceSave,
+                                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 14.dp),
+                                        )
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "appearance") {
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Particles", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                            SettingsEnableSwitch("Particles", checked = particlesEnabled, modifier = Modifier.testTag("particles-enable"), onCheckedChange = onParticlesEnabledChange)
+                                        }
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "latch") {
+                                        Text("Play button", style = MaterialTheme.typography.titleMedium)
+                                        EdgeLatchPlayTarget.entries.chunked(2).forEach { row ->
+                                            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                row.forEach { option ->
+                                                    SettingsChoiceTile(
+                                                        label = when (option) {
+                                                            EdgeLatchPlayTarget.MOST_RECENTLY_PLAYED -> "Last played"
+                                                            EdgeLatchPlayTarget.LAST_SAVED -> "Last saved"
+                                                            EdgeLatchPlayTarget.LATEST_FAVORITED -> "Favorite"
+                                                            EdgeLatchPlayTarget.PICK_DIRECTLY -> "Pick directly"
+                                                        },
+                                                        icon = when (option) {
+                                                            EdgeLatchPlayTarget.MOST_RECENTLY_PLAYED -> Icons.Outlined.History
+                                                            EdgeLatchPlayTarget.LAST_SAVED -> Icons.Outlined.Save
+                                                            EdgeLatchPlayTarget.LATEST_FAVORITED -> Icons.Outlined.StarOutline
+                                                            EdgeLatchPlayTarget.PICK_DIRECTLY -> Icons.Outlined.AccountTree
+                                                        },
+                                                        selected = latchPlayTarget == option,
+                                                        onClick = {
+                                                            latchPlayTarget = option
+                                                            ReplayFloatingController.setPlayTarget(context, option)
+                                                        },
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "data") {
+                                        Text(
+                                            "Transfer workflows and runs, or export usage and statistics.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        storageOperation?.let { operation ->
+                                            androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                                            Text(operation, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        LocalDataTransferRow(
+                                            "Workflows", "${workflows.size} saved · $workflowFolderCount folders", Icons.Outlined.AccountTree,
+                                            "Import workflow", "Export workflow", storageOperation == null, workflows.isNotEmpty(),
+                                            { importBundle.launch(arrayOf("application/zip", "application/octet-stream")) }, { chooseExportWorkflow = true },
+                                        )
+                                        LocalDataTransferRow(
+                                            "Runs", "$runCount saved · $runFolderCount folders", Icons.Outlined.History,
+                                            "Import run", "Export run", storageOperation == null, runCount > 0,
+                                            { importRun.launch(arrayOf("application/zip", "application/octet-stream")) }, {
+                                                chooseExportRun = true
+                                                loadExportRuns(reset = true)
+                                            },
+                                        )
+                                        TextButton(modifier = Modifier.align(Alignment.CenterHorizontally), enabled = storageOperation == null, onClick = { exportStatistics.launch("Veyarc statistics.csv") }) { Text("Export statistics (CSV)") }
+                                        TextButton(modifier = Modifier.align(Alignment.CenterHorizontally), enabled = runCount > 0 && storageOperation == null, onClick = { confirmClearHistory = true }) {
+                                            Icon(Icons.Outlined.RestartAlt, null, Modifier.padding(end = 8.dp).size(18.dp), tint = MaterialTheme.colorScheme.error)
+                                            Text("Clear finished run history", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                                item {
+                                    SettingsSectionBody(section == "guide") {
+                                        SettingsGuideLinks(onOpen = { openGuide = it })
+                                    }
+                                }
+                                item {
+                                    val packageInfo = remember { context.packageManager.getPackageInfo(context.packageName, 0) }
+                                    SettingsSectionBody(section == "about") {
+                                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                                Image(painterResource(R.drawable.veyarc_logo), null, Modifier.size(72.dp).padding(12.dp).testTag("about-logo"))
+                                            }
+                                            Text("Veyarc", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                                            Text("Record, edit, and run workflows.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                            @Suppress("DEPRECATION")
+                                            Text("${packageInfo.versionName} · Build ${packageInfo.versionCode}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                        }
+                                        StatusRow("Android", "${Build.VERSION.RELEASE} • API ${Build.VERSION.SDK_INT}")
+                                        StatusRow("Device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                                    }
+                                }
+                                message?.let { status -> item { Text(status, color = MaterialTheme.colorScheme.primary) } }
+                            }
+                        }
+                    }
+                }
+            }
 
-        if (confirmClearHistory) {
-            AlertDialog(
-                onDismissRequest = { confirmClearHistory = false },
-                title = { Text("Clear finished run history?") },
-                text = { Text("Permanently deletes $runCount finished run records. Keeps active runs.") },
-                confirmButton = {
-                    Button(onClick = {
-                        confirmClearHistory = false
-                        scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { repository.clearRunHistory() } }
-                                .onSuccess { deleted ->
-                                    message = "$deleted run records deleted."
-                                    refreshStorage()
-                                }
-                                .onFailure { error -> message = "Could not clear history: ${error.message ?: error.javaClass.simpleName}" }
-                        }
-                    }) { Text("Clear history") }
-                },
-                dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") } },
-            )
-        }
-        if (chooseExportWorkflow) {
-            val exportList = rememberLazyListState()
-            AssistantPanel("Export workflow", onDismiss = { chooseExportWorkflow = false }, scrollBody = false, bodyState = exportList) {
-                LazyColumn(state = exportList, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(workflows, key = WorkflowSummary::workflowId) { workflow ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            onClick = {
-                                chooseExportWorkflow = false
-                                pendingExportWorkflow = workflow
-                                exportBundle.launch("${workflow.name.safeFileName()}.veyarc")
-                            },
-                        ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(workflow.name, style = MaterialTheme.typography.titleSmall)
-                                Text("Revision ${workflow.latestRevision}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (confirmClearHistory) {
+                AlertDialog(
+                    onDismissRequest = { confirmClearHistory = false },
+                    title = { Text("Clear finished run history?") },
+                    text = { Text("Permanently deletes $runCount finished run records. Keeps active runs.") },
+                    confirmButton = {
+                        Button(onClick = {
+                            confirmClearHistory = false
+                            scope.launch {
+                                runCatching { withContext(Dispatchers.IO) { repository.clearRunHistory() } }
+                                    .onSuccess { deleted ->
+                                        message = "$deleted run records deleted."
+                                        refreshStorage()
+                                    }
+                                    .onFailure { error -> message = "Could not clear history: ${error.message ?: error.javaClass.simpleName}" }
                             }
-                        }
-                    }
-                }
+                        }) { Text("Clear history") }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") } },
+                )
             }
-        }
-        if (chooseExportRun) {
-            val exportList = rememberLazyListState()
-            AssistantPanel("Export run", onDismiss = { chooseExportRun = false }, scrollBody = false, bodyState = exportList) {
-                val finishedRuns = exportRuns.filter { it.status != StoredRunStatus.RUNNING }
-                if (loadingExportRuns && exportRuns.isEmpty()) {
-                    androidx.compose.material3.CircularProgressIndicator()
-                } else {
+            if (chooseExportWorkflow) {
+                val exportList = rememberLazyListState()
+                AssistantPanel("Export workflow", onDismiss = { chooseExportWorkflow = false }, scrollBody = false, bodyState = exportList) {
                     LazyColumn(state = exportList, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (finishedRuns.isEmpty()) item { Text("No finished runs yet.") }
-                        items(finishedRuns, key = StoredRunRecord::runId) { run ->
-                            val name = run.name ?: workflows.firstOrNull { it.workflowId == run.workflowId }?.name ?: "Workflow run"
-                            Surface(onClick = {
-                                chooseExportRun = false
-                                pendingExportRun = run
-                                val time = SimpleDateFormat("yyyy-MM-dd HH-mm", Locale.ROOT).format(Date(run.startedAtMs))
-                                exportRun.launch("${name.safeFileName()} $time.veyarc-run")
-                            }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(name, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(run.startedAtMs))} · ${run.status.name.lowercase().replaceFirstChar(Char::uppercase)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                        items(workflows, key = WorkflowSummary::workflowId) { workflow ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = {
+                                    chooseExportWorkflow = false
+                                    pendingExportWorkflow = workflow
+                                    exportBundle.launch("${workflow.name.safeFileName()}.veyarc")
+                                },
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(workflow.name, style = MaterialTheme.typography.titleSmall)
+                                    Text("Revision ${workflow.latestRevision}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                            }
-                        }
-                        if (loadingExportRuns) {
-                            item { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        } else if (moreExportRuns) {
-                            item {
-                                TextButton(onClick = { loadExportRuns(reset = false) }, modifier = Modifier.fillMaxWidth()) { Text("Load older runs") }
                             }
                         }
                     }
                 }
             }
-        }
-        if (confirmShizukuDownload) {
-            AlertDialog(
-                onDismissRequest = { confirmShizukuDownload = false },
-                title = { Text("Install Shizuku?") },
-                text = { Text("Shizuku is not installed. Choose a download source?") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirmShizukuDownload = false
-                        chooseShizukuSource = true
-                    }) { Text("Choose source") }
-                },
-                dismissButton = { TextButton(onClick = { confirmShizukuDownload = false }) { Text("Cancel") } },
-            )
-        }
-        if (chooseShizukuSource) {
-            AlertDialog(
-                onDismissRequest = { chooseShizukuSource = false },
-                title = { Text("Download Shizuku") },
-                text = {
-                    Column {
-                        SHIZUKU_DOWNLOAD_SOURCES.forEach { source ->
-                            TextButton(
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    chooseShizukuSource = false
-                                    openUrl(context, source.url)
-                                },
-                            ) { Text(source.label, modifier = Modifier.fillMaxWidth()) }
+            if (chooseExportRun) {
+                val exportList = rememberLazyListState()
+                AssistantPanel("Export run", onDismiss = { chooseExportRun = false }, scrollBody = false, bodyState = exportList) {
+                    val finishedRuns = exportRuns.filter { it.status != StoredRunStatus.RUNNING }
+                    if (loadingExportRuns && exportRuns.isEmpty()) {
+                        androidx.compose.material3.CircularProgressIndicator()
+                    } else {
+                        LazyColumn(state = exportList, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (finishedRuns.isEmpty()) item { Text("No finished runs yet.") }
+                            items(finishedRuns, key = StoredRunRecord::runId) { run ->
+                                val name = run.name ?: workflows.firstOrNull { it.workflowId == run.workflowId }?.name ?: "Workflow run"
+                                Surface(onClick = {
+                                    chooseExportRun = false
+                                    pendingExportRun = run
+                                    val time = SimpleDateFormat("yyyy-MM-dd HH-mm", Locale.ROOT).format(Date(run.startedAtMs))
+                                    exportRun.launch("${name.safeFileName()} $time.veyarc-run")
+                                }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(name, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(run.startedAtMs))} · ${run.status.name.lowercase().replaceFirstChar(Char::uppercase)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            if (loadingExportRuns) {
+                                item { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                            } else if (moreExportRuns) {
+                                item {
+                                    TextButton(onClick = { loadExportRuns(reset = false) }, modifier = Modifier.fillMaxWidth()) { Text("Load older runs") }
+                                }
+                            }
                         }
                     }
-                },
-                confirmButton = {},
-                dismissButton = { TextButton(onClick = { chooseShizukuSource = false }) { Text("Cancel") } },
-            )
-        }
-        openGuide?.let { category ->
-            SettingsGuide(
-                category,
-                onDismiss = { openGuide = null },
-                onShizukuSetup = { openUrl(context, "https://shizuku.rikka.app/guide/setup/") },
-                onNavigate = { target ->
-                    openGuide = null
-                    if (target == "home") onOpenHome() else openSection(target)
-                },
-            )
+                }
+            }
+            if (confirmShizukuDownload) {
+                AlertDialog(
+                    onDismissRequest = { confirmShizukuDownload = false },
+                    title = { Text("Install Shizuku?") },
+                    text = { Text("Shizuku is not installed. Choose a download source?") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirmShizukuDownload = false
+                            chooseShizukuSource = true
+                        }) { Text("Choose source") }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmShizukuDownload = false }) { Text("Cancel") } },
+                )
+            }
+            if (chooseShizukuSource) {
+                AlertDialog(
+                    onDismissRequest = { chooseShizukuSource = false },
+                    title = { Text("Download Shizuku") },
+                    text = {
+                        Column {
+                            SHIZUKU_DOWNLOAD_SOURCES.forEach { source ->
+                                TextButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        chooseShizukuSource = false
+                                        openUrl(context, source.url)
+                                    },
+                                ) { Text(source.label, modifier = Modifier.fillMaxWidth()) }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = { TextButton(onClick = { chooseShizukuSource = false }) { Text("Cancel") } },
+                )
+            }
+            openGuide?.let { category ->
+                SettingsGuide(
+                    category,
+                    onDismiss = { openGuide = null },
+                    onShizukuSetup = { openUrl(context, "https://shizuku.rikka.app/guide/setup/") },
+                    onNavigate = { target ->
+                        openGuide = null
+                        if (target == "home") onOpenHome() else openSection(target)
+                    },
+                )
+            }
         }
     }
 }
@@ -730,49 +716,10 @@ private fun LocalDataTransferRow(
 }
 
 @Composable
-private fun SettingsCard(
-    title: String,
-    summary: String?,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    summaryActive: Boolean = false,
-    trailing: (@Composable () -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(Modifier.fillMaxWidth().widthIn(max = 760.dp), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 64.dp)
-                    .testTag("settings-header-$title")
-                    .clickable(onClick = onToggle)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                summary?.let {
-                    Text(
-                        it,
-                        color = if (summaryActive) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                trailing?.invoke()
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(tween(140)) + fadeIn(tween(100)),
-                exit = shrinkVertically(tween(120)) + fadeOut(tween(80)),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    content = content,
-                )
-            }
-            com.veyarc.feature.editor.ExpansionScrollAnchor(expanded)
-        }
+private fun SettingsSectionBody(visible: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    if (!visible) return
+    Surface(Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(bottom = 14.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 

@@ -345,7 +345,7 @@ internal fun ProposalImageStrip(state: AssistantPreviewState, turn: PreviewTurn)
                 Column(Modifier.safeDrawingPadding()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { selected = null }) { Icon(Icons.Outlined.Close, "Close image review", tint = Color.White) }
-                        Text(addition.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Text(addition.name, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 16.dp))
                     }
                     val result by produceState(source?.let { importer.cachedCropPreview(it, addition.crop) }?.let { Result.success(it) }, addition, source) {
                         value = withContext(Dispatchers.IO) { runCatching { importer.cropPreview(requireNotNull(source), addition.crop) } }

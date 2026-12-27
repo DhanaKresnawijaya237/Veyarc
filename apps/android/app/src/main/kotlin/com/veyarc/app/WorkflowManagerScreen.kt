@@ -1,28 +1,22 @@
 package com.veyarc.app
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -32,7 +26,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -281,7 +273,7 @@ internal fun WorkflowManagerScreen(
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().testTag("workflow-manager-header"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             CompactManagerHeader(
-                title = "Workflow Manager",
+                title = "Workflows",
                 searchActive = searchActive,
                 query = query,
                 selectionMode = selectionMode,
@@ -303,127 +295,89 @@ internal fun WorkflowManagerScreen(
                 onCreate = { creatingFolder = true },
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { sortMenuOpen = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    ) { Text("Sort: ${sort.shortLabel}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    if (sortMenuOpen) {
-                        VeyarcChoicePicker(
-                            title = "Sort workflows",
-                            options = WorkflowSortOption.entries.map { VeyarcChoice(it.name, it.label) },
-                            selectedId = sort.name,
-                            onDismiss = { sortMenuOpen = false },
-                            onSelect = { choice ->
-                                sort = WorkflowSortOption.entries.first { it.name == choice.id }
-                                sortMenuOpen = false
-                            },
-                        )
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ManagerFilterChip(sort.label, sort != WorkflowSortOption.UPDATED, { sortMenuOpen = true })
+                    ManagerFilterChip(orientation.label, orientation != WorkflowOrientationFilter.ANY, { orientationMenuOpen = true })
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { orientationMenuOpen = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            "Screen: ${orientation.shortLabel}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (orientationMenuOpen) {
-                        VeyarcChoicePicker(
-                            title = "Screen orientation",
-                            options = WorkflowOrientationFilter.entries.map { VeyarcChoice(it.name, it.label) },
-                            selectedId = orientation.name,
-                            onDismiss = { orientationMenuOpen = false },
-                            onSelect = { choice ->
-                                orientation = WorkflowOrientationFilter.entries.first { it.name == choice.id }
-                                orientationMenuOpen = false
-                            },
-                        )
-                    }
+                if (sortMenuOpen) {
+                    VeyarcChoicePicker(
+                        title = "Sort workflows",
+                        options = WorkflowSortOption.entries.map { VeyarcChoice(it.name, it.label) },
+                        selectedId = sort.name,
+                        onDismiss = { sortMenuOpen = false },
+                        onSelect = { choice ->
+                            sort = WorkflowSortOption.entries.first { it.name == choice.id }
+                            sortMenuOpen = false
+                        },
+                    )
                 }
-                AnimatedVisibility(
-                    visible = searchActive,
-                    enter = fadeIn(tween(180)) + expandHorizontally(tween(180)),
-                    exit = fadeOut(tween(180)) + shrinkHorizontally(tween(180)),
-                ) {
-                    IconButton(onClick = {
-                        selectionMode = !selectionMode
-                        if (!selectionMode) selectedIds = emptyList()
-                    }) {
-                        androidx.compose.animation.AnimatedContent(selectionMode, label = "workflow selection toggle") { selecting ->
-                            Icon(
-                                if (selecting) Icons.Filled.Close else Icons.Outlined.Checklist,
-                                contentDescription = if (selecting) "Leave selection mode" else "Select items",
-                            )
-                        }
-                    }
+                if (orientationMenuOpen) {
+                    VeyarcChoicePicker(
+                        title = "Screen orientation",
+                        options = WorkflowOrientationFilter.entries.map { VeyarcChoice(it.name, it.label) },
+                        selectedId = orientation.name,
+                        onDismiss = { orientationMenuOpen = false },
+                        onSelect = { choice ->
+                            orientation = WorkflowOrientationFilter.entries.first { it.name == choice.id }
+                            orientationMenuOpen = false
+                        },
+                    )
                 }
             }
         }
     }
     Column(Modifier.fillMaxSize()) {
-        if (pinHeader) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp)) { header() }
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().testTag("workflow-manager-list"),
-            state = listState,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinHeader) 14.dp else 20.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (!pinHeader) item(key = "manager-header") { header() }
-            item(key = "load-progress") {
-                Box(Modifier.fillMaxWidth().height(4.dp)) {
-                    if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (pinHeader) Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp)) { header() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().testTag("workflow-manager-list"),
+                state = listState,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (pinHeader) 6.dp else 20.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!pinHeader) item(key = "manager-header") { header() }
+
+                error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
+
+                if (pageState.loaded.value && !isBusy && visible.isEmpty()) {
+                    item { EmptyWorkflowManagerCard(if (workflows.isEmpty()) "No workflows yet." else "No workflows match these filters.") }
+                }
+
+                items(visible, key = { it.summary.workflowId }) { workflow ->
+                    WorkflowManagerCard(
+                        workflow = workflow,
+                        selectionMode = selectionMode,
+                        selected = workflow.summary.workflowId in selectedIds,
+                        enabled = !isBusy,
+                        onSelectedChange = { selected ->
+                            selectedIds = if (selected) {
+                                (selectedIds + workflow.summary.workflowId).distinct()
+                            } else {
+                                selectedIds - workflow.summary.workflowId
+                            }
+                        },
+                        onFavorite = { toggleFavorite(workflow) },
+                        onEdit = { onEditWorkflow(workflow.summary) },
+                        onPlay = { onPlayWorkflow(workflow.summary) },
+                        onRevisions = {
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        repository.listRevisions(workflow.summary.workflowId)
+                                    }
+                                }.onSuccess { revisions ->
+                                    revisionDialog = workflow.summary to revisions
+                                }.onFailure {
+                                    error = "Revision history could not be loaded."
+                                }
+                            }
+                        },
+                        onDelete = { pendingWorkflowDelete = listOf(workflow) },
+                    )
                 }
             }
-            error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
-
-            if (pageState.loaded.value && !isBusy && visible.isEmpty()) {
-                item { EmptyWorkflowManagerCard(if (workflows.isEmpty()) "No workflows yet." else "No workflows match these filters.") }
-            }
-
-            items(visible, key = { it.summary.workflowId }) { workflow ->
-                WorkflowManagerCard(
-                    workflow = workflow,
-                    selectionMode = selectionMode,
-                    selected = workflow.summary.workflowId in selectedIds,
-                    enabled = !isBusy,
-                    onSelectedChange = { selected ->
-                        selectedIds = if (selected) {
-                            (selectedIds + workflow.summary.workflowId).distinct()
-                        } else {
-                            selectedIds - workflow.summary.workflowId
-                        }
-                    },
-                    onFavorite = { toggleFavorite(workflow) },
-                    onEdit = { onEditWorkflow(workflow.summary) },
-                    onPlay = { onPlayWorkflow(workflow.summary) },
-                    onRevisions = {
-                        scope.launch {
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    repository.listRevisions(workflow.summary.workflowId)
-                                }
-                            }.onSuccess { revisions ->
-                                revisionDialog = workflow.summary to revisions
-                            }.onFailure {
-                                error = "Revision history could not be loaded."
-                            }
-                        }
-                    },
-                    onDelete = { pendingWorkflowDelete = listOf(workflow) },
-                )
-            }
+            if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
         }
     }
 
@@ -779,17 +733,6 @@ internal fun filterAndSortWorkflows(
     .toList()
 
 private fun DisplayOrientation.displayName(): String = name.lowercase().replaceFirstChar(Char::uppercase)
-
-private val WorkflowOrientationFilter.shortLabel: String
-    get() = if (this == WorkflowOrientationFilter.ANY) "Any" else label
-
-private val WorkflowSortOption.shortLabel: String
-    get() = when (this) {
-        WorkflowSortOption.UPDATED -> "Updated"
-        WorkflowSortOption.NAME -> "Name"
-        WorkflowSortOption.RECENTLY_RUN -> "Recent run"
-        WorkflowSortOption.MOST_RUN -> "Most run"
-    }
 
 private fun formatTimestamp(timestampMs: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestampMs))
 

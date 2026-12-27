@@ -142,6 +142,7 @@ data class RunDashboardSummary(
     val statusCounts: Map<StoredRunStatus, Long>,
     val averageFinishedRunDurationMs: Long?,
     val recentRuns: List<StoredRunRecord>,
+    val workflowUsage: List<WorkflowUsageSummary> = emptyList(),
 ) {
     val totalRuns: Long = statusCounts.values.sum()
     val terminalRuns: Long = totalRuns - statusCounts.getOrDefault(StoredRunStatus.RUNNING, 0L)
@@ -939,6 +940,7 @@ class WorkflowRepository internal constructor(
                 statusCounts = dao.countRunsByStatus().associate { runStatus(it.status) to it.count },
                 averageFinishedRunDurationMs = dao.averageFinishedRunDurationMs()?.toLong(),
                 recentRuns = dao.listRunSummaries(recentLimit).map(::toStoredRunSummary),
+                workflowUsage = dao.runAggregates().workflowUsageSummaries(),
             )
         }
     }
