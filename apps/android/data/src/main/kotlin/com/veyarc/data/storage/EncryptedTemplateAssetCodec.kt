@@ -1,12 +1,12 @@
 package com.veyarc.data.storage
 
 import com.veyarc.model.AssetId
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
-import java.util.zip.InflaterInputStream
+import java.util.zip.Inflater
 
 const val TEMPLATE_ASSET_KEY_ALIAS = "veyarc.template-assets.v1"
 
@@ -17,12 +17,19 @@ const val TEMPLATE_ASSET_KEY_ALIAS = "veyarc.template-assets.v1"
  * The encrypted representation is produced by [EncryptedTemplateAssetCodec]; callers should
  * clear their own temporary byte arrays as soon as the codec has copied them.
  */
-class DecodedTemplate(
+class DecodedTemplate private constructor(
     val widthPx: Int,
     val heightPx: Int,
     rgbaBytes: ByteArray,
+    defensiveCopy: Boolean,
 ) {
-    private var rgbaBytes: ByteArray = rgbaBytes.copyOf()
+    private var rgbaBytes: ByteArray
+
+    constructor(
+        widthPx: Int,
+        heightPx: Int,
+        rgbaBytes: ByteArray,
+    ) : this(widthPx, heightPx, rgbaBytes, defensiveCopy = true)
 
     init {
         require(widthPx > 0) { "Template width must be positive" }
@@ -34,6 +41,7 @@ class DecodedTemplate(
         require(expectedBytes <= Int.MAX_VALUE && rgbaBytes.size.toLong() == expectedBytes) {
             "Template RGBA bytes do not match its dimensions"
         }
+        this.rgbaBytes = if (defensiveCopy) rgbaBytes.copyOf() else rgbaBytes
     }
 
     fun copyRgbaBytes(): ByteArray = rgbaBytes.copyOf()
@@ -49,9 +57,17 @@ class DecodedTemplate(
         rgbaBytes.fill(0)
     }
 
+    internal fun <R> withRgbaBytes(block: (ByteArray) -> R): R = block(rgbaBytes)
+
     companion object {
         const val MAX_TEMPLATE_PIXELS: Long = 3_000_000L
         private const val BYTES_PER_PIXEL = 4L
+
+        internal fun fromOwnedRgba(
+            widthPx: Int,
+            heightPx: Int,
+            ownedRgbaBytes: ByteArray,
+        ): DecodedTemplate = DecodedTemplate(widthPx, heightPx, ownedRgbaBytes, defensiveCopy = false)
     }
 }
 
@@ -136,60 +152,63 @@ class EncryptedTemplateAssetCodec(
 
     private val codec = AesGcmFileCodec(keySource)
 
-    private fun encode(template: DecodedTemplate): ByteArray {
-        val bytes = template.copyRgbaBytes()
-        return try {
-            val compressed = ByteArrayOutputStream().use { output ->
-                DeflaterOutputStream(output).use { it.write(bytes) }
-                output.toByteArray()
+    private fun encode(template: DecodedTemplate): ByteArray = template.withRgbaBytes { bytes ->
+        val initialCapacity = (bytes.size / 8).coerceIn(4_096, 256 * 1024) + HEADER_BYTES
+        val output = SensitiveByteArrayOutputStream(initialCapacity)
+        val deflater = Deflater(Deflater.BEST_SPEED)
+        try {
+            output.write(MAGIC)
+            output.write(FORMAT_VERSION.toInt())
+            writeIntBigEndian(output, template.widthPx)
+            writeIntBigEndian(output, template.heightPx)
+            DeflaterOutputStream(output, deflater, ZLIB_BUFFER_BYTES).use { stream ->
+                stream.write(bytes)
             }
-            val total = HEADER_BYTES.toLong() + compressed.size
-            require(total <= maxPlaintextBytes()) { "Template plaintext exceeds its safety limit" }
-            ByteBuffer.allocate(total.toInt()).order(ByteOrder.BIG_ENDIAN).apply {
-                put(MAGIC)
-                put(FORMAT_VERSION)
-                putInt(template.widthPx)
-                putInt(template.heightPx)
-                put(compressed)
-            }.array()
+            require(output.size().toLong() <= maxPlaintextBytes()) {
+                "Template plaintext exceeds its safety limit"
+            }
+            output.toByteArray()
         } finally {
-            bytes.fill(0)
+            deflater.end()
+            output.clearBuffer()
         }
     }
 
     private fun decode(plaintext: ByteArray): DecodedTemplate {
         val header = readHeader(plaintext)
-        val buffer = ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN).apply { position(HEADER_BYTES) }
-        val storedBytes = ByteArray(buffer.remaining()).also(buffer::get)
         val templateBytes = if (header.version == LEGACY_FORMAT_VERSION) {
-            storedBytes
+            plaintext.copyOfRange(HEADER_BYTES, plaintext.size)
         } else {
-            try {
-                inflateExactly(
-                    compressed = storedBytes,
-                    expectedBytes = Math.multiplyExact(Math.multiplyExact(header.widthPx, header.heightPx), 4),
-                )
-            } finally {
-                storedBytes.fill(0)
-            }
+            inflateExactly(
+                plaintext = plaintext,
+                offset = HEADER_BYTES,
+                length = plaintext.size - HEADER_BYTES,
+                expectedBytes = Math.multiplyExact(Math.multiplyExact(header.widthPx, header.heightPx), 4),
+            )
         }
         return try {
-            DecodedTemplate(header.widthPx, header.heightPx, templateBytes)
-        } finally {
+            DecodedTemplate.fromOwnedRgba(header.widthPx, header.heightPx, templateBytes)
+        } catch (error: Throwable) {
             templateBytes.fill(0)
+            throw error
         }
     }
 
     private fun readHeader(plaintext: ByteArray): TemplateHeader {
         require(plaintext.size > HEADER_BYTES) { "Template payload is truncated" }
-        val buffer = ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN)
-        val magic = ByteArray(MAGIC.size)
-        buffer.get(magic)
-        require(magic.contentEquals(MAGIC)) { "Template payload has an unknown format" }
-        val version = buffer.get()
+        require(
+            plaintext[0] == MAGIC[0] &&
+                plaintext[1] == MAGIC[1] &&
+                plaintext[2] == MAGIC[2] &&
+                plaintext[3] == MAGIC[3],
+        ) {
+            "Template payload has an unknown format"
+        }
+        val version = plaintext[4]
         require(version == LEGACY_FORMAT_VERSION || version == FORMAT_VERSION) {
             "Template payload version is unsupported"
         }
+        val buffer = ByteBuffer.wrap(plaintext, 5, 8).order(ByteOrder.BIG_ENDIAN)
         val width = buffer.int
         val height = buffer.int
         require(width > 0 && height > 0 && width.toLong() * height <= DecodedTemplate.MAX_TEMPLATE_PIXELS) {
@@ -200,21 +219,58 @@ class EncryptedTemplateAssetCodec(
 
     private fun maxPlaintextBytes(): Long = maxEncryptedBytes - ENCRYPTION_OVERHEAD_BYTES
 
-    private fun inflateExactly(compressed: ByteArray, expectedBytes: Int): ByteArray {
+    private fun inflateExactly(
+        plaintext: ByteArray,
+        offset: Int,
+        length: Int,
+        expectedBytes: Int,
+    ): ByteArray {
         val output = ByteArray(expectedBytes)
-        InflaterInputStream(ByteArrayInputStream(compressed)).use { input ->
-            var offset = 0
-            while (offset < output.size) {
-                val count = input.read(output, offset, output.size - offset)
-                require(count > 0) { "Template payload is truncated" }
-                offset += count
+        val inflater = Inflater()
+        try {
+            inflater.setInput(plaintext, offset, length)
+            var written = 0
+            while (written < output.size) {
+                val count = inflater.inflate(output, written, output.size - written)
+                if (count == 0) {
+                    require(!inflater.finished() && !inflater.needsInput() && !inflater.needsDictionary()) {
+                        "Template payload is truncated"
+                    }
+                }
+                written += count
             }
-            require(input.read() == -1) { "Template payload expands beyond its declared dimensions" }
+            val extra = ByteArray(1)
+            while (!inflater.finished()) {
+                val count = inflater.inflate(extra, 0, 1)
+                require(count == 0) { "Template payload expands beyond its declared dimensions" }
+                require(!inflater.needsInput() && !inflater.needsDictionary()) {
+                    "Template payload is truncated"
+                }
+            }
+            return output
+        } catch (error: Throwable) {
+            output.fill(0)
+            throw error
+        } finally {
+            inflater.end()
         }
-        return output
+    }
+
+    private fun writeIntBigEndian(output: ByteArrayOutputStream, value: Int) {
+        output.write((value ushr 24) and 0xFF)
+        output.write((value ushr 16) and 0xFF)
+        output.write((value ushr 8) and 0xFF)
+        output.write(value and 0xFF)
     }
 
     private fun associatedData(assetId: AssetId): ByteArray = "template:${assetId.value}".encodeToByteArray()
+
+    private class SensitiveByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun clearBuffer() {
+            buf.fill(0)
+            count = 0
+        }
+    }
 
     private companion object {
         val MAGIC = byteArrayOf('V'.code.toByte(), 'Y'.code.toByte(), 'T'.code.toByte(), '1'.code.toByte())
@@ -223,6 +279,7 @@ class EncryptedTemplateAssetCodec(
         const val HEADER_BYTES = 4 + 1 + 4 + 4
         const val ENCRYPTION_OVERHEAD_BYTES = 4 + 2 + 16 + 16
         const val DEFAULT_MAX_ENCRYPTED_BYTES = 16L * 1024L * 1024L
+        const val ZLIB_BUFFER_BYTES = 32 * 1024
     }
 }
 

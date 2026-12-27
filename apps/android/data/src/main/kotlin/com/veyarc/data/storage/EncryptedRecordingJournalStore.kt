@@ -7,6 +7,7 @@ import com.veyarc.recording.RecordingJournalCursor
 import com.veyarc.recording.RecordingJournalHeader
 import com.veyarc.recording.RecordingJournalLine
 import com.veyarc.recording.RecordingTouchAction
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.RandomAccessFile
@@ -31,6 +32,7 @@ class EncryptedRecordingJournalStore private constructor(
     private val events: MutableList<RecordingJournalLine>,
     private var cursor: RecordingJournalCursor,
     private var nextSequence: Long,
+    private var currentFileLength: Long,
 ) : Closeable {
     private var closed = false
 
@@ -45,15 +47,74 @@ class EncryptedRecordingJournalStore private constructor(
             associatedData = eventAssociatedData(header.sessionId, nextSequence),
         )
         val frame = frame(encrypted)
-        require(access.length() + frame.size <= maxEncryptedBytes) {
+        require(currentFileLength + frame.size <= maxEncryptedBytes) {
             "Encrypted recording journal exceeds its size limit"
         }
-        access.seek(access.length())
-        access.write(frame)
-        access.fd.sync()
+        try {
+            access.seek(currentFileLength)
+            access.write(frame)
+            access.fd.sync()
+        } catch (error: Throwable) {
+            runCatching { access.setLength(currentFileLength) }
+            throw error
+        }
+        currentFileLength += frame.size
         events += event
         cursor = nextCursor
         nextSequence += 1L
+    }
+
+    /**
+     * Validates, encrypts, and writes a batch of events with identical per-record VJR1 framing
+     * in a single contiguous write and a single fsync. On any validation or size failure, no bytes
+     * are written and in-memory state remains unchanged.
+     */
+    fun appendBatch(batch: List<RecordingJournalLine>) = synchronized(this) {
+        checkOpen()
+        if (batch.isEmpty()) return
+        var tentativeCursor = cursor
+        var tentativeSequence = nextSequence
+        var tentativeFileLength = currentFileLength
+        val buffer = ByteArrayOutputStream(batch.size * ESTIMATED_FRAME_BYTES)
+        val lengthPrefix = ByteArray(FRAME_LENGTH_BYTES)
+        for (event in batch) {
+            require(event !is RecordingJournalLine.Header) {
+                "A recording journal header is written when the journal is created"
+            }
+            tentativeCursor = tentativeCursor.accept(event)
+            val encrypted = codec.encrypt(
+                plaintext = RecordingJournalCodec.encodeRecord(event),
+                associatedData = eventAssociatedData(header.sessionId, tentativeSequence),
+            )
+            require(encrypted.size <= MAX_FRAME_PAYLOAD_BYTES) {
+                "Encrypted recording journal frame is too large"
+            }
+            val frameBytes = FRAME_LENGTH_BYTES + encrypted.size
+            require(tentativeFileLength + frameBytes <= maxEncryptedBytes) {
+                "Encrypted recording journal exceeds its size limit"
+            }
+            lengthPrefix[0] = (encrypted.size ushr 24).toByte()
+            lengthPrefix[1] = (encrypted.size ushr 16).toByte()
+            lengthPrefix[2] = (encrypted.size ushr 8).toByte()
+            lengthPrefix[3] = encrypted.size.toByte()
+            buffer.write(lengthPrefix)
+            buffer.write(encrypted)
+            tentativeFileLength += frameBytes
+            tentativeSequence += 1L
+        }
+        val payload = buffer.toByteArray()
+        try {
+            access.seek(currentFileLength)
+            access.write(payload)
+            access.fd.sync()
+        } catch (error: Throwable) {
+            runCatching { access.setLength(currentFileLength) }
+            throw error
+        }
+        currentFileLength = tentativeFileLength
+        events.addAll(batch)
+        cursor = tentativeCursor
+        nextSequence = tentativeSequence
     }
 
     fun appendTouch(
@@ -103,6 +164,7 @@ class EncryptedRecordingJournalStore private constructor(
         private val HEADER_ASSOCIATED_DATA = "veyarc:recording:header:v1".encodeToByteArray()
         private const val FRAME_LENGTH_BYTES = Int.SIZE_BYTES
         private const val MAX_FRAME_PAYLOAD_BYTES = 4 * 1024 * 1024
+        private const val ESTIMATED_FRAME_BYTES = 160
 
         fun open(
             file: File,
@@ -132,6 +194,7 @@ class EncryptedRecordingJournalStore private constructor(
                         events = mutableListOf(),
                         cursor = RecordingJournalCursor(),
                         nextSequence = 1L,
+                        currentFileLength = access.length(),
                     )
                 }
 
@@ -155,6 +218,7 @@ class EncryptedRecordingJournalStore private constructor(
                         events = mutableListOf(),
                         cursor = RecordingJournalCursor(),
                         nextSequence = 1L,
+                        currentFileLength = access.length(),
                     )
                 }
                 require(parsed.header == header) { "Recording journal identity does not match its header" }
@@ -167,6 +231,7 @@ class EncryptedRecordingJournalStore private constructor(
                     events = parsed.events.toMutableList(),
                     cursor = parsed.cursor,
                     nextSequence = parsed.nextSequence,
+                    currentFileLength = parsed.validPrefixBytes.toLong(),
                 )
             } catch (error: Exception) {
                 runCatching { access.close() }

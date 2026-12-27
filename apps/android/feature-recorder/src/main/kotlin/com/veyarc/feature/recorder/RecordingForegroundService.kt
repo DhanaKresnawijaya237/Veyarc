@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Owns the visible stop control while a raw-input recording is armed or active. */
 class RecordingForegroundService : Service() {
@@ -35,6 +36,7 @@ class RecordingForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             serviceRunning.set(true)
+            lastNotificationText.set(text)
             START_NOT_STICKY
         } catch (error: Throwable) {
             CoordinateRecordingRuntime.notifyRecordingServiceLost(
@@ -50,6 +52,7 @@ class RecordingForegroundService : Service() {
     override fun onDestroy() {
         val expected = expectedStop.compareAndSet(true, false)
         val wasRunning = serviceRunning.getAndSet(false)
+        lastNotificationText.set(null)
         getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         RecordingQuickSettingsTileService.requestRefresh(this)
         if (wasRunning && !expected) {
@@ -67,6 +70,7 @@ class RecordingForegroundService : Service() {
         private const val DEFAULT_TEXT = "Recording armed. Open the target app, then stop here."
         private val serviceRunning = AtomicBoolean(false)
         private val expectedStop = AtomicBoolean(false)
+        private val lastNotificationText = AtomicReference<String?>(null)
 
         fun isNotificationReady(context: Context): Boolean {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return false
@@ -105,6 +109,7 @@ class RecordingForegroundService : Service() {
         fun start(context: Context, text: String = DEFAULT_TEXT) {
             createChannel(context)
             expectedStop.set(false)
+            lastNotificationText.set(null)
             val intent = Intent(context, RecordingForegroundService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_TEXT, text)
@@ -119,15 +124,19 @@ class RecordingForegroundService : Service() {
         /** True only after Android has accepted the foreground notification. */
         fun isReady(): Boolean = serviceRunning.get()
 
-        fun update(context: Context, text: String) {
-            createChannel(context)
+        fun update(context: Context, text: String, refreshTile: Boolean = false) {
+            val previous = lastNotificationText.getAndSet(text)
+            if (previous == text) return
             context.getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, buildNotification(context, text))
-            RecordingQuickSettingsTileService.requestRefresh(context)
+            if (refreshTile) {
+                RecordingQuickSettingsTileService.requestRefresh(context)
+            }
         }
 
         fun stop(context: Context) {
             if (serviceRunning.get()) expectedStop.set(true)
+            lastNotificationText.set(null)
             context.stopService(Intent(context, RecordingForegroundService::class.java))
             RecordingQuickSettingsTileService.requestRefresh(context)
         }
