@@ -104,6 +104,7 @@ class AndroidWorkflowExecutor private constructor(
                 pause = pause,
                 eventSink = eventSink,
                 startupPackage = dependencies.startupPackage,
+                retainEvents = false,
             )
         }
         return AndroidWorkflowExecution(capabilities, compilation, run)

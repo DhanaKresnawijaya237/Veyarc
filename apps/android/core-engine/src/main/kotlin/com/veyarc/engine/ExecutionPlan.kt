@@ -105,7 +105,17 @@ data class ExecutionPlan(
     val analysis: ControlFlowAnalysis,
     val sections: Map<String, ExecutionSection> = emptyMap(),
     val entrySectionId: String? = null,
-)
+) {
+    internal val initialVariables: Map<String, ScalarValue> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (variables.isEmpty()) {
+            emptyMap()
+        } else {
+            val map = LinkedHashMap<String, ScalarValue>(variables.size * 2)
+            variables.forEach { (name, declaration) -> map[name] = declaration.initialValue }
+            Collections.unmodifiableMap(map)
+        }
+    }
+}
 
 data class ExecutionSection(
     val name: String,
@@ -114,7 +124,15 @@ data class ExecutionSection(
     val stepIds: Set<String>,
     val inputs: Set<String> = emptySet(),
     val outputs: Set<String> = emptySet(),
-)
+) {
+    internal val captureAliasValues: Set<com.veyarc.model.VariableName> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (captureAliases.isEmpty()) emptySet() else immutableSet(captureAliases.values.toSet())
+    }
+
+    internal val stepIdArray: Array<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        stepIds.toTypedArray()
+    }
+}
 
 enum class ImageAssetUse {
     FULL_SCREEN,
