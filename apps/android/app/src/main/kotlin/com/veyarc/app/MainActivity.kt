@@ -607,14 +607,18 @@ class MainRunSession(application: Application) : AndroidViewModel(application) {
 
     init {
         sessionScope.launch {
-            try {
+            val recovered = try {
                 repository.recoverInterruptedRuns()
-                runCatching { repository.reconcileStorage() }
-                    .onFailure { Log.w(TAG, "Workflow asset maintenance did not complete", it) }
                 _recoveryState.value = RunRecoveryState.READY
+                true
             } catch (_: Exception) {
                 Log.e(TAG, "Could not recover unfinished workflow runs")
                 _recoveryState.value = RunRecoveryState.FAILED
+                false
+            }
+            if (recovered) {
+                runCatching { repository.reconcileStorage() }
+                    .onFailure { Log.w(TAG, "Workflow asset maintenance did not complete", it) }
             }
         }
     }

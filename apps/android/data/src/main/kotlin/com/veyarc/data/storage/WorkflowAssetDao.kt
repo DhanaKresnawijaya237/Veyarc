@@ -26,6 +26,9 @@ internal interface WorkflowAssetDao {
     @Query("SELECT * FROM asset_previews WHERE blobKey = :blobKey")
     fun findPreview(blobKey: String): AssetPreviewEntity?
 
+    @Query("SELECT * FROM asset_previews WHERE blobKey IN (:blobKeys)")
+    fun findPreviews(blobKeys: List<String>): List<AssetPreviewEntity>
+
     @Query("SELECT * FROM asset_previews ORDER BY blobKey LIMIT :limit")
     fun listPreviewsForMaintenance(limit: Int): List<AssetPreviewEntity>
 

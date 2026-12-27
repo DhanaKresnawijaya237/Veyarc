@@ -15,7 +15,11 @@ import java.util.UUID
 @Entity(
     tableName = "chat_conversations",
     foreignKeys = [ForeignKey(entity = WorkflowEntity::class, parentColumns = ["workflowId"], childColumns = ["savedWorkflowId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("savedWorkflowId"), Index(value = ["encryptedFileName"], unique = true)],
+    indices = [
+        Index("savedWorkflowId"),
+        Index(value = ["encryptedFileName"], unique = true),
+        Index(value = ["scopeId"]),
+    ],
 )
 internal data class ChatEntity(
     @PrimaryKey val conversationId: String,
@@ -33,6 +37,9 @@ internal data class ChatEntity(
 internal interface ChatDao {
     @Query("SELECT * FROM chat_conversations ORDER BY createdAtMs, conversationId")
     fun list(): List<ChatEntity>
+
+    @Query("SELECT * FROM chat_conversations WHERE scopeId = :workflowId")
+    fun listForWorkflow(workflowId: String): List<ChatEntity>
 
     @Query("SELECT * FROM chat_conversations WHERE conversationId = :id")
     fun find(id: String): ChatEntity?
@@ -61,23 +68,36 @@ data class StoredChat(
 )
 
 /** Opaque encrypted chat payloads. This repository never reads or modifies workflow bodies. */
-class ChatRepository internal constructor(private val database: VeyarcDatabase, private val files: EncryptedFileStore) {
-    constructor(context: Context) : this(VeyarcDatabase.create(context), createFiles(context))
+class ChatRepository internal constructor(
+    private val database: VeyarcDatabase,
+    private val files: EncryptedFileStore,
+    private val ownsDatabase: Boolean = true,
+) {
+    constructor(context: Context) : this(VeyarcDatabase.shared(context), createFiles(context), ownsDatabase = false)
+
+    @Volatile
+    private var closed = false
     private var garbageCollected = false
+    private val db: VeyarcDatabase
+        get() {
+            check(!closed) { "Chat repository is closed" }
+            return database
+        }
 
     fun load(): List<StoredChat> = loadChanges(emptyMap()).second
 
     /** Unique immutable file names identify committed replacements, including writes by another owner. */
     fun loadChanges(knownVersions: Map<String, String>): Pair<Map<String, String>, List<StoredChat>> = synchronized(storageLock) {
-        val rows = database.chatDao().list()
-        collectGarbage(rows)
+        val rows = db.chatDao().list()
         val versions = rows.associate { it.conversationId to it.encryptedFileName }
+        if (!garbageCollected || knownVersions.isEmpty() || versions != knownVersions) collectGarbage(rows)
         versions to rows.filter { knownVersions[it.conversationId] != it.encryptedFileName || !files.exists(it.encryptedFileName) }.map { row ->
             StoredChat(row.conversationId, row.scopeId, row.createdAtMs, row.updatedAtMs, row.requestId, row.status, files.read(row.encryptedFileName, associatedData(row.conversationId)))
         }
     }
 
     fun save(chat: StoredChat, create: Boolean) = synchronized(storageLock) {
+        val database = db
         if (!garbageCollected) collectGarbage()
         require(UUID.fromString(chat.id).toString() == chat.id)
         require(chat.createdAtMs >= 0 && chat.updatedAtMs >= chat.createdAtMs)
@@ -89,12 +109,12 @@ class ChatRepository internal constructor(private val database: VeyarcDatabase, 
         var committed = false
         var previous: ChatEntity? = null
         try {
+            val length = files.writeNew(name, chat.payload, associatedData(chat.id))
             database.runInTransaction {
                 val dao = database.chatDao()
                 previous = dao.find(chat.id)
                 check(if (create) previous == null else previous != null) { "Chat was removed or changed. Reload history." }
                 previous?.let { check(it.scopeId == chat.workflowId && it.createdAtMs == chat.createdAtMs) }
-                val length = files.writeNew(name, chat.payload, associatedData(chat.id))
                 val savedWorkflow = chat.workflowId?.takeIf { database.workflowDao().findWorkflow(it) != null }
                 dao.put(ChatEntity(chat.id, chat.workflowId, savedWorkflow, chat.createdAtMs, chat.updatedAtMs, chat.requestId, chat.status, name, length))
             }
@@ -109,6 +129,8 @@ class ChatRepository internal constructor(private val database: VeyarcDatabase, 
     fun delete(id: String) = delete(setOf(id))
 
     fun delete(ids: Set<String>) = synchronized(storageLock) {
+        val database = db
+        if (ids.isEmpty()) return@synchronized
         val rows = database.runInTransaction<List<ChatEntity>> {
             val dao = database.chatDao()
             val found = ids.mapNotNull(dao::find)
@@ -120,22 +142,27 @@ class ChatRepository internal constructor(private val database: VeyarcDatabase, 
     }
 
     fun clear() = synchronized(storageLock) {
-        database.chatDao().clear()
+        db.chatDao().clear()
         runCatching { collectGarbage() }
     }
 
     fun clear(workflowId: String) = synchronized(storageLock) {
-        delete(database.chatDao().list().filter { it.scopeId == workflowId }.map { it.conversationId }.toSet())
+        delete(db.chatDao().listForWorkflow(workflowId).map { it.conversationId }.toSet())
     }
 
-    private fun collectGarbage(rows: List<ChatEntity> = database.chatDao().list()) {
+    private fun collectGarbage(rows: List<ChatEntity> = db.chatDao().list()) {
         val referenced = rows.map { it.encryptedFileName }.toSet()
         files.listCommittedFileNames(Int.MAX_VALUE).filterNot(referenced::contains).forEach(files::delete)
         files.deleteStaleTemporaryFiles(Int.MAX_VALUE)
         garbageCollected = true
     }
 
-    fun close() = synchronized(storageLock) { database.close() }
+    fun close() = synchronized(storageLock) {
+        if (!closed) {
+            closed = true
+            if (ownsDatabase) database.close()
+        }
+    }
 
     companion object {
         // A single corrupt payload must not allocate unbounded memory. No chat-count or total quota.
