@@ -42,16 +42,20 @@ internal class AssistantDraftBridge(
 ) {
     private var observed: WorkflowDraft? = null
     private var binding: String? = null
+    private var cachedCapture: AssistantContextCapture? = null
 
     fun capture(): AssistantContextCapture {
         if (editor.isBusy) return AssistantContextCapture(error = "Wait for the editor to finish saving or pasting before requesting or applying changes.")
         val current = editor.draft
         if (current !== observed) {
             val onlyFolding = current != observed && current?.copy(collapsedStepIds = observed?.collapsedStepIds.orEmpty()) == observed
-            if (!onlyFolding) binding = current?.let { UUID.randomUUID().toString() }
+            if (!onlyFolding) {
+                binding = current?.let { UUID.randomUUID().toString() }
+                cachedCapture = null
+            }
             observed = current
         }
-        return current.captureAssistantContext().copy(localBindingId = binding)
+        return cachedCapture ?: current.captureAssistantContext().copy(localBindingId = binding).also { cachedCapture = it }
     }
 
     suspend fun testImage(localBindingId: String, base: AssistantContextSnapshot, call: AssistantImageCheckCall, sources: List<AssistantAttachment>, repository: WorkflowRepository, importer: AssistantAttachmentImporter): AssistantImageCheckResult {
